@@ -8,6 +8,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). `0.1.0`–`0.23.
 
 ## [Unreleased]
 
+### Added / 新增
+- Unit tests for the Collector (batch collecting, nested items, "keep one copy"). / 新增收集器的单元测试(批量收集、嵌套项、「保留一份」)。
+
+### Fixed / 修复
+- **Duplicate finder no longer offers files from dependency folders**: virtual environments and dependency / build folders (`.venv`, `site-packages`, `Pods`, `.gradle`, `.cargo`, `DerivedData`…) and system folders (`/System`, `/Library`, `/usr`, `/opt`…) are skipped, because identical files there are almost always deliberate copies and "Keep the oldest of each" would break the other projects. / **重复文件查找不再列出依赖目录里的文件**:虚拟环境、依赖和构建目录(`.venv`、`site-packages`、`Pods`、`.gradle`、`.cargo`、`DerivedData` 等)以及系统目录(`/System`、`/Library`、`/usr`、`/opt` 等)不再参与查找——那里的相同文件几乎都是故意各存一份的,「保留最早的」会把其它项目弄坏。
+- **"Keep the oldest of each" no longer freezes the app on long lists**: adding thousands of files to the Collector used to recompute the whole Collector for every file; it is now done in one batch, and the "already in the Collector" check no longer slows down as the Collector grows. / **「每组保留最早的」在大列表上不再卡死**:以前往收集器里加几千个文件时,每加一个就要重算整个收集器;现在一次批量完成,「是否已在收集器里」的判断也不再随收集器变大而变慢。
+- **Window no longer comes back empty after memory was released**: if the window reappeared any way other than the Dock or menu bar (for example from the Window menu), the saved scan was not reloaded and you saw a blank window. It is reloaded whenever the window becomes active. / **内存释放后窗口不再空白**:窗口如果不是从 Dock 或菜单栏、而是从别的途径(比如「窗口」菜单)重新出现,以前不会重新载入已保存的扫描结果,看到的是一个空窗口。现在只要窗口变为活动窗口就会重新载入。
+- **Failed cache saves are no longer silent**: if the scan result can't be written to disk (typically because the disk is nearly full), you now get a warning, and the scan is kept in memory instead of being released and reloaded from older, pre-cleanup data. / **缓存保存失败不再悄无声息**:扫描结果写不进磁盘(通常是磁盘快满了)时会给出提示,并且不会再把内存里的结果释放后改从清理前的旧缓存载入。
+
 ## [1.2] - 2026-11-14
 
 ### Added / 新增

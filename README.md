@@ -27,7 +27,7 @@ A native macOS disk-usage analyzer built with SwiftUI. See at a glance what is e
 - **Export reports** – export a Markdown report (capacity, file-type breakdown, largest folders and files, space hogs, duplicates, collector) or a CSV list of every scanned file ≥ 2 MB. Reports follow the UI language and show your home folder as `~`.
 - **Largest files** – a leaderboard of the biggest files in the folder you are viewing (Top 50 / 100 / 200, filterable by file type). Filter to files you haven't modified for 3 months, 6 months, 1 year or 2 years to find big files you no longer use, or sort oldest-first. Every row has Collector, reveal and Trash actions.
 - **Space hogs** – a dedicated tab that measures well-known space eaters (Xcode DerivedData / device support / archives, Homebrew, npm, Yarn, pnpm, CocoaPods, Gradle, pip, Cargo, Docker, iOS backups, caches, logs, Trash…), tells you which are safe to clean, shows the recommended cleanup command where one exists, and can add all the safe ones to the Collector in one click.
-- **Duplicate finder** – finds identical files in the folder you are viewing (size → quick hash → full SHA-256, all CPU cores). Review each group, keep one copy, and send the rest to the Collector; at least one copy per group always stays. Hard links, app bundles, `.git`, `node_modules` and `~/Library` are skipped.
+- **Duplicate finder** – finds identical files in the folder you are viewing (size → quick hash → full SHA-256, all CPU cores). Review each group, keep one copy, and send the rest to the Collector; at least one copy per group always stays. Hard links, app bundles, `.git`, `node_modules`, virtual environments and dependency folders (`.venv`, `Pods`, `.gradle`, `.cargo`…), system folders and `~/Library` are skipped.
 - **Stop scan** – cancel a running scan at any time; what was scanned so far is shown but flagged as incomplete and is never saved.
 - **Saved scan results** – each scan is saved to `~/Library/Application Support/DiskLens/`, and the app reopens instantly with the last result (with a banner showing when it was scanned and a *Rescan* button). Items you move to the Trash are removed from the saved result too.
 - **English / 中文** – switch the interface language from the toolbar (🌐); your choice is remembered, and the default follows the system language.
@@ -134,7 +134,7 @@ make_app.sh            Builds DiskLens.app
 - **导出报告**:可导出 Markdown 报告(容量、文件类型汇总、最大的文件夹和文件、占用大户、重复文件、收集器),或所有 2 MB 以上文件的 CSV 清单。报告语言跟随界面,个人文件夹显示为 `~`。
 - **大文件排行榜**:当前文件夹里最大的文件排行(前 50 / 100 / 200 个,可按文件类型筛选)。可筛选「超过 3 个月 / 6 个月 / 1 年 / 2 年没修改」的文件,找出不再使用的大文件,也可以按最久未修改排序。每一行都能加入收集器、在 Finder 中显示或移到废纸篓。
 - **占用大户**:专门的一页,统计 Xcode(DerivedData / 设备支持 / 归档)、Homebrew、npm、Yarn、pnpm、CocoaPods、Gradle、pip、Cargo、Docker、iOS 备份、缓存、日志、废纸篓等常见占空间的位置,标明哪些可以放心清理,有推荐命令的会一并给出,还能一键把所有「可清理」项加入收集器。
-- **重复文件查找**:在当前查看的文件夹里查找内容完全相同的文件(先比大小,再快速哈希,最后完整 SHA-256,多核并行)。逐组查看,保留一份,其余送进收集器;每组始终至少保留一份。硬链接、应用包、`.git`、`node_modules` 和 `~/Library` 不在查找范围内。
+- **重复文件查找**:在当前查看的文件夹里查找内容完全相同的文件(先比大小,再快速哈希,最后完整 SHA-256,多核并行)。逐组查看,保留一份,其余送进收集器;每组始终至少保留一份。硬链接、应用包、`.git`、`node_modules`、虚拟环境和依赖目录(`.venv`、`Pods`、`.gradle`、`.cargo` 等)、系统目录和 `~/Library` 不在查找范围内。
 - **停止扫描**:扫描过程中随时可以停止,已扫到的部分会显示出来,但会标明结果不完整,也不会保存。
 - **保存扫描结果**:每次扫描后的结果会保存到 `~/Library/Application Support/DiskLens/`,下次打开 App 直接载入上次的结果,顶部有横幅提示扫描时间和「重新扫描」按钮。移到废纸篓的项目也会同步从已保存的结果里去掉。
 - **中英文切换**:在工具栏的 🌐 菜单里切换界面语言,选择会被记住,默认跟随系统语言。

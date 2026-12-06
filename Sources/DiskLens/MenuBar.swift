@@ -122,6 +122,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.orderOut(nil)
     }
 
+    /// 窗口不管用什么方式重新出现(「窗口」菜单、Dock、系统切换……),只要成了主窗口,
+    /// 就取消待执行的内存释放,并把已释放的扫描结果从缓存载回来。
+    /// 以前只有 showMainWindow() 会恢复,从别的途径显示窗口会看到空白界面。
+    func windowDidBecomeKey(_ notification: Notification) {
+        guard !isQuiet else { return }       // 开机安静启动时窗口是透明的,不算用户打开
+        trimTimer?.invalidate()
+        MainActor.assumeIsolated { viewModel?.restoreIfReleased() }
+    }
+
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         sender.orderOut(nil)
         // 窗口收起之后,纯菜单栏模式下把 Dock 图标藏起来

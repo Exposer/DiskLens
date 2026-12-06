@@ -35,7 +35,15 @@ final class DupJob: @unchecked Sendable {
 
 enum DupFinder {
     private static let skipNames: Set<String> = [".git", "node_modules", ".Trash", ".Spotlight-V100", ".fseventsd",
-                                                  ".nofollow", ".resolve", ".vol"]
+                                                  ".nofollow", ".resolve", ".vol",
+                                                  // 依赖 / 虚拟环境 / 构建缓存:里面的“重复文件”几乎都是各个项目故意各存一份的,
+                                                  // 一键保留最早的再清空收集器会把其中大部分项目弄坏
+                                                  ".venv", "venv", "site-packages", "__pycache__", ".tox", ".mypy_cache",
+                                                  "Pods", "Carthage", ".gradle", ".cargo", ".rustup", ".m2", ".npm",
+                                                  ".pnpm-store", ".yarn", ".build", "DerivedData", ".bundle"]
+    /// 系统目录:从 "/" 查找时不进去(自己选其中一个作为查找范围则不受限)
+    private static let systemRoots: Set<String> = ["/System", "/Library", "/usr", "/opt", "/bin", "/sbin",
+                                                    "/etc", "/var", "/private", "/cores", "/Applications"]
 
     static func find(root: URL, minSize: Int64, job: DupJob) -> [DupGroup] {
         let fm = FileManager.default
@@ -66,7 +74,7 @@ enum DupFinder {
                 if v.isSymbolicLink == true { return }
                 if v.isDirectory == true {
                     let p = u.standardizedFileURL.path
-                    if skipNames.contains(u.lastPathComponent) || p == libraryPath
+                    if skipNames.contains(u.lastPathComponent) || p == libraryPath || systemRoots.contains(p)
                         || DiskScanner.isSkippedPath(p) || blockedMounts.contains(p) {
                         en.skipDescendants()
                     }
@@ -263,41 +271,40 @@ extension ViewModel {
         !isCollected(dupNode(f, size: g.size)) && uncollectedCount(g) > 1
     }
 
-    /// 这份文件只是因为它的上级目录在收集器里才算“已收集”(它自己不在收集器里):
-    /// 这种情况下没法单独保留它,上级目录进废纸篓时它也会被带走
-    private func coveredByCollectedFolder(_ url: URL) -> Bool {
-        let p = url.standardizedFileURL.path
-        return collected.contains { $0.url.standardizedFileURL.path != p && urlIsInside(url, of: $0.url) }
+    /// 为一组算出:保留哪份、要从收集器里拿出来的路径、要新收集的节点。
+    /// 保证这一组至少有一份不会被移到废纸篓;保留的那份被上级目录收集着时,返回 false 什么都不改
+    private func planKeep(_ keeper: DupFile, in g: DupGroup,
+                          release: inout Set<String>, add: inout [Node]) -> Bool {
+        if isCoveredByCollectedFolder(keeper.url) { return false }
+        release.insert(keeper.url.standardizedFileURL.path)
+        for other in g.files where other.id != keeper.id { add.append(dupNode(other, size: g.size)) }
+        return true
     }
 
-    /// 保留 keeper:先把它从收集器里拿出来(之前可能单独收集过),再收集其余的。
-    /// 保证这一组至少有一份不会被移到废纸篓;做不到就什么都不改,返回 false
-    @discardableResult
-    private func keep(_ keeper: DupFile, in g: DupGroup) -> Bool {
-        if coveredByCollectedFolder(keeper.url) { return false }
-        let kp = keeper.url.standardizedFileURL.path
-        collected.removeAll { $0.url.standardizedFileURL.path == kp }
-        for other in g.files where other.id != keeper.id {
-            collect(dupNode(other, size: g.size))
-        }
-        return true
+    /// 一次性应用:先把要保留的拿出收集器,再批量收集其余的(只触发两次收集器更新,而不是每个文件一次)
+    private func applyKeep(release: Set<String>, add: [Node]) {
+        uncollect(paths: release)
+        collect(contentsOf: add)
     }
 
     /// 保留这一份,其余加入收集器
     func keepOnly(_ f: DupFile, in g: DupGroup) {
-        keep(f, in: g)
+        var release = Set<String>(), add: [Node] = []
+        if planKeep(f, in: g, release: &release, add: &add) { applyKeep(release: release, add: add) }
     }
 
     /// 每组保留修改时间最早的一份,其余全部加入收集器。
     /// 最早的那份如果已被上级目录收集,就改保留次早的;整组都被收集的跳过。
     func collectDuplicatesKeepingOldest() {
+        var release = Set<String>(), add: [Node] = []
         for g in dupGroups {
             let sorted = g.files.sorted {
                 ($0.mod ?? .distantFuture, $0.url.path) < ($1.mod ?? .distantFuture, $1.url.path)
             }
-            guard let keeper = sorted.first(where: { !coveredByCollectedFolder($0.url) }) else { continue }
-            keep(keeper, in: g)
+            guard let keeper = sorted.first(where: { !isCoveredByCollectedFolder($0.url) }) else { continue }
+            _ = planKeep(keeper, in: g, release: &release, add: &add)
         }
+        applyKeep(release: release, add: add)
     }
 }
 
@@ -314,8 +321,8 @@ struct DupListView: View {
             Divider()
             switch vm.dupState {
             case .idle:
-                Text(tr("选择最小文件大小,然后点「开始查找」。\n\n只读取文件内容来比对,不会修改任何文件。为安全起见,不包含应用包内部、.git、node_modules 和 ~/Library。硬链接不算重复;还没下载到本地的云文件(iCloud 等)和读不出来的文件不参与比对。",
-                        "Pick a minimum file size, then click Find Duplicates.\n\nFiles are only read for comparison, never modified. For safety, app bundles, .git, node_modules and ~/Library are skipped. Hard links are not counted as duplicates; cloud files that aren't downloaded (iCloud etc.) and files that can't be read are left out."))
+                Text(tr("选择最小文件大小,然后点「开始查找」。\n\n只读取文件内容来比对,不会修改任何文件。为安全起见,不包含应用包内部、.git、node_modules、虚拟环境和依赖目录(.venv、Pods、.gradle、.cargo 等)、系统目录和 ~/Library。硬链接不算重复;还没下载到本地的云文件(iCloud 等)和读不出来的文件不参与比对。",
+                        "Pick a minimum file size, then click Find Duplicates.\n\nFiles are only read for comparison, never modified. For safety, app bundles, .git, node_modules, virtual environments and dependency folders (.venv, Pods, .gradle, .cargo…), system folders and ~/Library are skipped. Hard links are not counted as duplicates; cloud files that aren't downloaded (iCloud etc.) and files that can't be read are left out."))
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .padding(16)

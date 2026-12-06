@@ -698,11 +698,38 @@ final class ViewModel: ObservableObject {
     @Published var scanningPath = ""
     @Published var revealing = false            // 环形图“展开”动画进行中
     @Published var collected: [Node] = [] {      // 收集器里的项目
-        didSet { collectedPaths = collected.map { $0.url.standardizedFileURL.path } }
+        didSet { rebuildCollectedPaths() }
     }
-    /// 收集器各项的标准化路径,只在收集器变化时重算一次。
-    /// isCollected 每个可见行每次重绘都要调用,不能每次都为每个收集项重建 URL 再标准化
-    private var collectedPaths: [String] = []
+    /// 收集器各项的标准化路径,只在收集器变化时更新。
+    /// isCollected 每个可见行每次重绘都要调用,不能每次都为每个收集项重建 URL 再标准化;
+    /// 用集合 + 逐级向上查找,一次判断只和路径深度有关,和收集了多少项无关
+    private var collectedPathSet: Set<String> = []
+    /// 收集项 → 它的标准化路径(只保留当前还在收集器里的项,不会因为地址复用而串号)
+    private var collectedPathCache: [ObjectIdentifier: String] = [:]
+
+    private func rebuildCollectedPaths() {
+        var cache: [ObjectIdentifier: String] = [:]
+        cache.reserveCapacity(collected.count)
+        for n in collected {
+            let id = ObjectIdentifier(n)
+            cache[id] = collectedPathCache[id] ?? n.url.standardizedFileURL.path
+        }
+        collectedPathCache = cache
+        collectedPathSet = Set(cache.values)
+    }
+
+    /// 路径本身或它的某一级上级在集合里。`strict` = 只看上级,不算它自己
+    private func pathIsCovered(_ p: String, by set: Set<String>, strict: Bool = false) -> Bool {
+        if set.isEmpty { return false }
+        if !strict, set.contains(p) { return true }
+        var s = Substring(p)
+        while let i = s.lastIndex(of: "/") {
+            s = s[..<i]
+            if s.isEmpty { return set.contains("/") }
+            if set.contains(String(s)) { return true }
+        }
+        return false
+    }
     @Published var confirmTrashCollected = false
     @Published var dragNode: Node?              // 正从环形图拖出的节点
     @Published var dragPoint: CGPoint?          // 拖动位置(root 坐标系)
@@ -778,6 +805,8 @@ final class ViewModel: ObservableObject {
                 self.scanDate = date
                 self.isCached = false
                 self.scanStopped = s.wasCancelled
+                self.cacheGeneration += 1
+                self.cacheInSync = false      // 新结果还没写进缓存
                 let un = s.unreadable
                 self.unreadableCount = un.count
                 self.unreadableSamples = un.samples
@@ -787,8 +816,12 @@ final class ViewModel: ObservableObject {
             }
             // 被取消的扫描结果不完整,不保存
             if accepted, !s.wasCancelled, let snap {
-                try? ScanStore.write(snap)
-                await MainActor.run { self?.refreshCacheSize() }
+                var failure: Error?
+                do { try ScanStore.write(snap) } catch { failure = error }
+                await MainActor.run {
+                    self?.finishCacheWrite(failure, generation: nil)
+                    self?.refreshCacheSize()
+                }
             }
         }
     }
@@ -818,6 +851,8 @@ final class ViewModel: ObservableObject {
                     self.root = loaded.root
                     self.scanDate = loaded.date
                     self.isCached = true
+                    self.cacheGeneration += 1
+                    self.cacheInSync = true     // 刚从缓存载入,两边一致
                     self.unreadableCount = loaded.unreadable
                     self.unreadableSamples = loaded.samples
                     // 内存被释放之前停留的文件夹:沿着名字找回去
@@ -846,7 +881,7 @@ final class ViewModel: ObservableObject {
     /// 有可能丢失工作成果的情况(正在扫描 / 查找、收集器有内容、扫描被中途停止、没有缓存)一律不释放。
     func releaseMemory() {
         guard let r = root, !scanning, !scanStopped, !hogsLoading, dupState != .running,
-              collected.isEmpty, !showDiff, dragNode == nil, pendingTrash == nil,
+              collected.isEmpty, !showDiff, dragNode == nil, pendingTrash == nil, cacheInSync,
               FileManager.default.fileExists(atPath: ScanStore.fileURL(for: r.url.path).path)
         else { return }
         pendingPath = trail.dropFirst().map { $0.name }
@@ -878,6 +913,8 @@ final class ViewModel: ObservableObject {
     /// 连续清理时只存一次:每次调用重新计时,安静下来之后才生成快照并写盘。
     /// (以前每清理一项就在主线程把整棵树拷一遍,几十万节点时界面会卡住好几秒)
     private func saveCache() {
+        cacheGeneration += 1
+        cacheInSync = false
         saveCacheTask?.cancel()
         saveCacheTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 800_000_000)
@@ -886,13 +923,37 @@ final class ViewModel: ObservableObject {
             // 快照必须在主线程拍(树只有主线程在改);编码和写盘在后台
             let snap = ScanSnapshot(path: r.url.path, date: self.scanDate ?? Date(), root: ScanStore.dto(r),
                                     unreadable: self.unreadableCount, unreadableSamples: self.unreadableSamples)
+            let generation = self.cacheGeneration
             Task.detached(priority: .utility) { [weak self] in
-                try? ScanStore.writeLatest(snap)
-                await MainActor.run { self?.refreshCacheSize() }
+                var failure: Error?
+                do { try ScanStore.writeLatest(snap) } catch { failure = error }
+                await MainActor.run {
+                    self?.finishCacheWrite(failure, generation: generation)
+                    self?.refreshCacheSize()
+                }
             }
         }
     }
     private var saveCacheTask: Task<Void, Never>?
+
+    /// 磁盘上的缓存是否和内存里的扫描结果一致。写入失败(最常见的是磁盘快满了,而清理工具恰恰最常在这种时候用)
+    /// 或者还没写完时为 false:这时不能把内存里的结果释放掉再从旧缓存载回来,否则已删除的文件夹会带着旧大小重新出现
+    private(set) var cacheInSync = true
+    /// 每次内存里的结果变化就加一;写盘完成时只有编号没变才算“已同步”(中途又清理过的话,这次写的已经是旧的了)
+    private var cacheGeneration = 0
+    private var cacheWriteWarned = false
+
+    /// 写盘结束(回到主线程)。generation 为 nil 表示这是刚扫完的第一次写入
+    private func finishCacheWrite(_ error: Error?, generation: Int?) {
+        if error == nil {
+            cacheWriteWarned = false
+            if generation == nil || generation == cacheGeneration { cacheInSync = true }
+        } else if !cacheWriteWarned {
+            cacheWriteWarned = true      // 连续失败只提醒一次
+            errorMessage = tr("没能把扫描结果保存到磁盘(磁盘空间不足?):\(error?.localizedDescription ?? "")\n下次打开时可能显示清理前的旧数据,可以重新扫描。",
+                              "Couldn't save the scan result to disk (is the disk full?): \(error?.localizedDescription ?? "")\nThe next launch may show the older, pre-cleanup data; rescan to refresh it.")
+        }
+    }
 
     func open(_ n: Node) {
         if n.isDir && !n.children.isEmpty { current = n }
@@ -999,19 +1060,48 @@ final class ViewModel: ObservableObject {
 
     /// 它自己,或它的某个上级目录,已经在收集器里
     func isCollected(_ n: Node) -> Bool {
-        if collectedPaths.isEmpty { return false }
-        let p = n.url.standardizedFileURL.path
-        for c in collectedPaths where p == c || p.hasPrefix(c.hasSuffix("/") ? c : c + "/") { return true }
-        return false
+        if collectedPathSet.isEmpty { return false }
+        return pathIsCovered(n.url.standardizedFileURL.path, by: collectedPathSet)
     }
 
-    func collect(_ n: Node) {
-        guard !n.isAggregate, !n.isOrphan else { return }
-        // 已收集了它的上级目录(或它本身):不重复计算
-        if isCollected(n) { return }
-        // 收集了上级目录:把已收集的子项合并掉
-        collected.removeAll { urlIsInside($0.url, of: n.url) }
-        collected.append(n)
+    /// 它的某个上级目录在收集器里(它自己单独收集不算)
+    func isCoveredByCollectedFolder(_ url: URL) -> Bool {
+        pathIsCovered(url.standardizedFileURL.path, by: collectedPathSet, strict: true)
+    }
+
+    func collect(_ n: Node) { collect(contentsOf: [n]) }
+
+    /// 批量收集:一次算好哪些要加、哪些已被覆盖、哪些已收集的子项要合并掉,最后只更新一次收集器。
+    /// (逐个 collect 时,每次都会重算整个收集器,收集几千项会卡住界面)
+    func collect(contentsOf nodes: [Node]) {
+        // 上级路径比下级短,按长度排序后,上级一定先于下级处理
+        var items: [(node: Node, path: String)] = []
+        for n in nodes where !n.isAggregate && !n.isOrphan {
+            items.append((n, n.url.standardizedFileURL.path))
+        }
+        items.sort { $0.path.count < $1.path.count }
+        var accepted: [Node] = []
+        var acceptedPaths = Set<String>()
+        for (n, p) in items {
+            // 已收集了它的上级目录(或它本身),或本批里已有它的上级:不重复计算
+            if pathIsCovered(p, by: collectedPathSet) || pathIsCovered(p, by: acceptedPaths) { continue }
+            accepted.append(n)
+            acceptedPaths.insert(p)
+        }
+        guard !accepted.isEmpty else { return }
+        // 新收集了上级目录:把已收集的子项合并掉
+        var next = collected.filter { old in
+            let p = collectedPathCache[ObjectIdentifier(old)] ?? old.url.standardizedFileURL.path
+            return !pathIsCovered(p, by: acceptedPaths)
+        }
+        next.append(contentsOf: accepted)
+        collected = next
+    }
+
+    /// 把这些路径对应的收集项拿出收集器
+    func uncollect(paths: Set<String>) {
+        guard !paths.isEmpty, !collectedPathSet.isDisjoint(with: paths) else { return }
+        collected.removeAll { paths.contains(collectedPathCache[ObjectIdentifier($0)] ?? $0.url.standardizedFileURL.path) }
     }
 
     // MARK: 从扫描树里摘除节点

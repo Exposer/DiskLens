@@ -179,4 +179,52 @@ final class DiskLensTests: XCTestCase {
         let plain = try JSONEncoder().encode(snap)
         XCTAssertEqual(ScanStore.unpack(plain), plain)
     }
+
+    // MARK: 收集器
+
+    private func standalone(_ path: String, isDir: Bool = false) -> Node {
+        Node(url: URL(fileURLWithPath: path), isDir: isDir, size: mb)
+    }
+
+    /// 批量收集:已收集的上级目录覆盖下级;新收集上级目录时合并掉已收集的子项;同批里的上下级也只留上级
+    @MainActor func testBatchCollectMergesNestedItems() {
+        let vm = ViewModel()
+        vm.collect(contentsOf: [standalone("/t/a/x.bin"), standalone("/t/a/y.bin"), standalone("/t/b/z.bin")])
+        XCTAssertEqual(vm.collected.count, 3)
+
+        // 收集上级目录 /t/a:/t/a 下已收集的两个文件被合并掉
+        vm.collect(contentsOf: [standalone("/t/a", isDir: true)])
+        XCTAssertEqual(Set(vm.collected.map { $0.url.path }), ["/t/a", "/t/b/z.bin"])
+
+        // 已被 /t/a 覆盖的不再重复加入;同批里 /t/c 覆盖 /t/c/q.bin(顺序无关)
+        vm.collect(contentsOf: [standalone("/t/a/new.bin"), standalone("/t/c/q.bin"), standalone("/t/c", isDir: true)])
+        XCTAssertEqual(Set(vm.collected.map { $0.url.path }), ["/t/a", "/t/b/z.bin", "/t/c"])
+    }
+
+    @MainActor func testIsCollectedWalksUpTheAncestors() {
+        let vm = ViewModel()
+        vm.collect(contentsOf: [standalone("/t/a", isDir: true)])
+        XCTAssertTrue(vm.isCollected(standalone("/t/a/deep/f.bin")))
+        XCTAssertTrue(vm.isCollected(standalone("/t/a", isDir: true)))
+        XCTAssertFalse(vm.isCollected(standalone("/t/ab/f.bin")), "同前缀的兄弟目录不算")
+        XCTAssertFalse(vm.isCollected(standalone("/t/b/f.bin")))
+        XCTAssertTrue(vm.isCoveredByCollectedFolder(URL(fileURLWithPath: "/t/a/f.bin")))
+        XCTAssertFalse(vm.isCoveredByCollectedFolder(URL(fileURLWithPath: "/t/a")), "自己不算上级")
+    }
+
+    /// 每组始终留一份:保留的那份先从收集器里拿出来,其余批量收集
+    @MainActor func testKeepOnlyAlwaysLeavesOneCopy() {
+        let vm = ViewModel()
+        let files = ["/t/1/f.bin", "/t/2/f.bin", "/t/3/f.bin"].map { DupFile(url: URL(fileURLWithPath: $0), mod: nil) }
+        let g = DupGroup(size: mb, files: files)
+        vm.collect(contentsOf: [standalone("/t/1/f.bin")])        // 之前单独收集过要保留的这份
+        vm.keepOnly(files[0], in: g)
+        XCTAssertEqual(Set(vm.collected.map { $0.url.path }), ["/t/2/f.bin", "/t/3/f.bin"])
+
+        // 要保留的那份已被上级目录收集:什么都不改
+        let vm2 = ViewModel()
+        vm2.collect(contentsOf: [standalone("/t/1", isDir: true)])
+        vm2.keepOnly(files[0], in: g)
+        XCTAssertEqual(vm2.collected.map { $0.url.path }, ["/t/1"])
+    }
 }
