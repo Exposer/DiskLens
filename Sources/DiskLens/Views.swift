@@ -406,8 +406,7 @@ struct CacheButton: View {
         .alert(tr("清除已保存的扫描结果?", "Clear saved scan results?"), isPresented: $confirm) {
             Button(tr("取消", "Cancel"), role: .cancel) {}
             Button(tr("清除", "Clear"), role: .destructive) {
-                ScanStore.clearAll()
-                vm.refreshCacheSize()
+                vm.clearCache()
             }
         } message: {
             Text(tr("只会删除 DiskLens 自己保存的缓存文件(包括用于「对比」的历史快照),不会动你的任何文件。下次启动会重新扫描。",

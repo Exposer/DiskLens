@@ -256,6 +256,8 @@ enum ScanStore {
     }
 
     static func clearAll() {
+        // 和写入共用同一把锁:清除和写盘并发时不会删到一半被重新写出文件(或反过来把正在写的文件删掉)
+        writeLock.lock(); defer { writeLock.unlock() }
         try? FileManager.default.removeItem(at: directory)
     }
 }

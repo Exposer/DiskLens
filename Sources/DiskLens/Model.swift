@@ -720,18 +720,34 @@ final class ViewModel: ObservableObject {
     /// isCollected 每个可见行每次重绘都要调用,不能每次都为每个收集项重建 URL 再标准化;
     /// 用集合 + 逐级向上查找,一次判断只和路径深度有关,和收集了多少项无关
     private var collectedPathSet: Set<String> = []
-    /// 收集项 → 它的标准化路径(只保留当前还在收集器里的项,不会因为地址复用而串号)
-    private var collectedPathCache: [ObjectIdentifier: String] = [:]
+    /// 弱引用盒:验证缓存命中时那仍是同一个节点对象。只按 ObjectIdentifier 查缓存并不够:
+    /// 节点被释放后,新节点可能拿到同一个地址,若直接用旧路径,会把新收集项误判成旧项的位置。
+    private final class WeakNode {
+        weak var node: Node?
+        init(_ n: Node) { node = n }
+    }
+    /// 收集项 → 它的标准化路径(只保留当前还在收集器里的项,并且命中时必须通过弱引用确认是同一对象)
+    private var collectedPathCache: [ObjectIdentifier: (path: String, owner: WeakNode)] = [:]
+
+    /// 这个节点在收集器缓存里的标准化路径(没有命中或对象已不是同一个时现算;不在这里写入,写入统一在 rebuild 时做)
+    func collectedPath(for n: Node) -> String {
+        if let hit = collectedPathCache[ObjectIdentifier(n)], hit.owner.node === n { return hit.path }
+        return n.url.standardizedFileURL.path
+    }
 
     private func rebuildCollectedPaths() {
-        var cache: [ObjectIdentifier: String] = [:]
+        var cache: [ObjectIdentifier: (path: String, owner: WeakNode)] = [:]
         cache.reserveCapacity(collected.count)
         for n in collected {
             let id = ObjectIdentifier(n)
-            cache[id] = collectedPathCache[id] ?? n.url.standardizedFileURL.path
+            if let hit = collectedPathCache[id], hit.owner.node === n {
+                cache[id] = hit
+            } else {
+                cache[id] = (n.url.standardizedFileURL.path, WeakNode(n))
+            }
         }
         collectedPathCache = cache
-        collectedPathSet = Set(cache.values)
+        collectedPathSet = Set(cache.values.map { $0.path })
     }
 
     /// 路径本身或它的某一级上级在集合里。`strict` = 只看上级,不算它自己(测试和移除收集项时共用)
@@ -794,8 +810,10 @@ final class ViewModel: ObservableObject {
             let v = s.scannedBytes
             let p = s.currentPath
             Task { @MainActor in
-                self?.scannedBytes = v
-                self?.scanningPath = p
+                // 已被新扫描取代的旧计时器晚到的回调不能覆盖新扫描的进度
+                guard let self, self.scanner === s else { return }
+                self.scannedBytes = v
+                self.scanningPath = p
             }
         }
         timer?.tolerance = 0.1
@@ -854,16 +872,22 @@ final class ViewModel: ObservableObject {
         refreshCacheSize()
     }
 
+    /// 缓存大小统计的序号:多次统计并发完成时,只有最新一次的结果才算数(慢的那次不能盖过刚清完缓存后的新数字)
+    private var cacheSizeToken = 0
+
     /// 在后台统计缓存目录的大小(要列目录、逐个读文件大小),算完再回主线程更新
     func refreshCacheSize() {
+        cacheSizeToken += 1
+        let token = cacheSizeToken
         Task.detached(priority: .utility) { [weak self] in
             let size = ScanStore.totalSize()
-            await self?.setCacheSize(size)
+            await self?.setCacheSize(size, token: token)
         }
     }
 
-    private func setCacheSize(_ size: Int64) {
-        if cacheSize != size { cacheSize = size }
+    private func setCacheSize(_ size: Int64, token: Int) {
+        guard token == cacheSizeToken, cacheSize != size else { return }
+        cacheSize = size
     }
 
     /// 启动时调用:有上次保存的结果就直接载入,没有再扫描
@@ -968,6 +992,18 @@ final class ViewModel: ObservableObject {
     }
     private var saveCacheTask: Task<Void, Never>?
 
+    /// 清除磁盘上的缓存,并作废所有还没落盘的写入:光删文件不够,后台正在写的那次会在删除之后把旧结果重新写出来。
+    /// 先把序号抬高并登记给写盘门卫,之后写盘时对不上的那次会被拒绝;已在写的那次持有写盘锁,`clearAll` 排在它后面删,不会互相干扰。
+    func clearCache() {
+        saveCacheTask?.cancel()
+        saveCacheTask = nil
+        cacheGeneration += 1
+        if let root { ScanStore.noteGeneration(cacheGeneration, for: root.url.path) }
+        cacheInSync = false      // 内存里的结果和磁盘已经不一致,不能再把内存释放后指望从缓存载回
+        ScanStore.clearAll()
+        refreshCacheSize()
+    }
+
     /// 磁盘上的缓存是否和内存里的扫描结果一致。写入失败(最常见的是磁盘快满了,而清理工具恰恰最常在这种时候用)
     /// 或者还没写完时为 false:这时不能把内存里的结果释放掉再从旧缓存载回来,否则已删除的文件夹会带着旧大小重新出现
     private(set) var cacheInSync = true
@@ -1034,8 +1070,7 @@ final class ViewModel: ObservableObject {
         // 以前每移走一项就对整个收集器重新 removeAll,每次都要重新标准化路径,几千项时主线程会卡住很久。
         if !trashedPaths.isEmpty {
             collected.removeAll {
-                pathIsCovered(collectedPathCache[ObjectIdentifier($0)] ?? $0.url.standardizedFileURL.path,
-                              by: trashedPaths)
+                pathIsCovered(collectedPath(for: $0), by: trashedPaths)
             }
         }
         hovered = nil
@@ -1133,8 +1168,7 @@ final class ViewModel: ObservableObject {
         guard !accepted.isEmpty else { return }
         // 新收集了上级目录:把已收集的子项合并掉
         var next = collected.filter { old in
-            let p = collectedPathCache[ObjectIdentifier(old)] ?? old.url.standardizedFileURL.path
-            return !pathIsCovered(p, by: acceptedPaths)
+            !pathIsCovered(collectedPath(for: old), by: acceptedPaths)
         }
         next.append(contentsOf: accepted)
         collected = next
@@ -1143,7 +1177,7 @@ final class ViewModel: ObservableObject {
     /// 把这些路径对应的收集项拿出收集器
     func uncollect(paths: Set<String>) {
         guard !paths.isEmpty, !collectedPathSet.isDisjoint(with: paths) else { return }
-        collected.removeAll { paths.contains(collectedPathCache[ObjectIdentifier($0)] ?? $0.url.standardizedFileURL.path) }
+        collected.removeAll { paths.contains(collectedPath(for: $0)) }
     }
 
     // MARK: 从扫描树里摘除节点
