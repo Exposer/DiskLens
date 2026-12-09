@@ -229,8 +229,7 @@ final class DiskScanner: @unchecked Sendable {
         // 以前顶层一律按 inApp: false 处理,类型汇总和图表(isInsideApp 认为在 App 里)对不上。
         let rootInApp = url.pathExtension.lowercased() == "app"
         let entries = list(url)
-        var results = [Node?](repeating: nil, count: entries.count)
-        let resultLock = NSLock()
+        let results = ResultSlots(count: entries.count)
 
         // 目录并行扫描,充分利用多核;文件直接处理
         let group = DispatchGroup()
@@ -239,20 +238,17 @@ final class DiskScanner: @unchecked Sendable {
                 group.enter()
                 DispatchQueue.global(qos: .userInitiated).async {
                     self.buildAsync(e.url, inApp: rootInApp, depth: 1) { n in
-                        resultLock.lock(); results[i] = n; resultLock.unlock()
+                        results.set(i, n)
                         group.leave()
                     }
                 }
             } else {
                 let n = build(e.url, isDir: false, size: e.size, mod: e.mod, inApp: rootInApp)
-                // 异步目录任务也在写 results,必须同一把锁,否则是对 Array 的并发写
-                resultLock.lock(); results[i] = n; resultLock.unlock()
+                results.set(i, n)
             }
         }
         group.wait()
-        resultLock.lock()
-        let top = results.compactMap { $0 }
-        resultLock.unlock()
+        let top = results.take()
         var cats = [Int64](repeating: 0, count: Category.count)
         for n in top {
             let t = n.categoryTotals(inApp: rootInApp)
@@ -287,6 +283,23 @@ final class DiskScanner: @unchecked Sendable {
     /// 12 个核平均只用了不到 1 个;再往深处分叉就只是调度开销,所以设个上限,更深的在当前线程里顺序扫。
     /// 注意不能用嵌套的 concurrentPerform:GCD 会把内层压成单线程,实测完全没有加速。
     private static let parallelDepth = 6
+
+    /// 顶层异步任务的结果槽:锁封装在引用类型里,避免并发闭包直接捕获并修改局部数组。
+    private final class ResultSlots: @unchecked Sendable {
+        private let lock = NSLock()
+        private var slots: [Node?]
+
+        init(count: Int) { slots = [Node?](repeating: nil, count: count) }
+
+        func set(_ index: Int, _ node: Node?) {
+            lock.lock(); slots[index] = node; lock.unlock()
+        }
+
+        func take() -> [Node] {
+            lock.lock(); defer { lock.unlock() }
+            return slots.compactMap { $0 }
+        }
+    }
 
     /// 一个目录本层的扫描结果:本层文件已经统计完,子目录还没进去
     private struct Level {
@@ -761,6 +774,7 @@ final class ViewModel: ObservableObject {
 
     func scan(_ url: URL) {
         scanner?.cancel()
+        resetDuplicateSearch()
         timer?.invalidate()
         let s = DiskScanner()
         scanner = s
@@ -790,8 +804,7 @@ final class ViewModel: ObservableObject {
             let r = await runBlocking(qos: .userInitiated) { s.scan(url) }
             let date = Date()
             // 被取代的扫描结果会被丢弃,被停止的结果不完整、不保存:都不必白白拷一遍整棵树(峰值内存 2~3 倍)
-            let stillCurrent = await MainActor.run { self?.scanner === s }
-            guard stillCurrent else { return }
+            guard await self?.isCurrentScanner(s) == true else { return }
             // 先在后台生成可序列化的快照,界面更新后再写盘(此时 r 还没交给界面,没人会改它)
             // 权限不足没读到的目录数也存进快照:从缓存载入时照样要提醒“总大小偏小”
             let denied = s.unreadable
@@ -800,43 +813,57 @@ final class ViewModel: ObservableObject {
                                      unreadable: denied.count, unreadableSamples: denied.samples)
             // 在写入新快照之前,取出上一次扫描的大小,用来提示“比上次多了多少”
             let prev = s.wasCancelled ? nil : ScanStore.previousSummary(for: url.path, before: date)
-            let accepted = await MainActor.run { () -> Int? in
-                guard let self, self.scanner === s else { return nil }
-                self.timer?.invalidate()
-                self.root = r
-                self.current = r
-                self.scanDate = date
-                self.isCached = false
-                self.scanStopped = s.wasCancelled
-                self.cacheGeneration += 1
-                self.cacheInSync = false      // 新结果还没写进缓存
-                let un = s.unreadable
-                self.unreadableCount = un.count
-                self.unreadableSamples = un.samples
-                self.scanDelta = prev.map { ScanDelta(prevDate: $0.date, prevSize: $0.size, newSize: r.size) }
-                self.scanning = false
-                return self.cacheGeneration
-            }
+            let accepted = await self?.acceptScan(r, date: date, scanner: s, url: url,
+                                                  unreadable: denied, previous: prev) ?? nil
             // 被取消的扫描结果不完整,不保存。带上接受时的编号:写盘期间如果又清理过,编号对不上,不能标记为已同步
             if let generation = accepted, !s.wasCancelled, let snap {
-                var failure: Error?
-                do { try ScanStore.write(snap) } catch { failure = error }
-                await MainActor.run {
-                    self?.finishCacheWrite(failure, generation: generation)
-                    self?.refreshCacheSize()
-                }
+                let failure: Error?
+                do { try ScanStore.write(snap, generation: generation); failure = nil }
+                catch { failure = error }
+                await self?.completeCacheWrite(failure, generation: generation)
             }
         }
+    }
+
+    private func isCurrentScanner(_ candidate: DiskScanner) -> Bool {
+        scanner === candidate
+    }
+
+    private func acceptScan(_ result: Node, date: Date, scanner candidate: DiskScanner, url: URL,
+                            unreadable: (count: Int, samples: [String]),
+                            previous: (date: Date, size: Int64)?) -> Int? {
+        guard scanner === candidate else { return nil }
+        timer?.invalidate()
+        root = result
+        current = result
+        scanDate = date
+        isCached = false
+        scanStopped = candidate.wasCancelled
+        cacheGeneration += 1
+        ScanStore.noteGeneration(cacheGeneration, for: url.path)
+        cacheInSync = false      // 新结果还没写进缓存
+        unreadableCount = unreadable.count
+        unreadableSamples = unreadable.samples
+        scanDelta = previous.map { ScanDelta(prevDate: $0.date, prevSize: $0.size, newSize: result.size) }
+        scanning = false
+        return cacheGeneration
+    }
+
+    private func completeCacheWrite(_ error: Error?, generation: Int) {
+        finishCacheWrite(error, generation: generation)
+        refreshCacheSize()
     }
 
     /// 在后台统计缓存目录的大小(要列目录、逐个读文件大小),算完再回主线程更新
     func refreshCacheSize() {
         Task.detached(priority: .utility) { [weak self] in
             let size = ScanStore.totalSize()
-            await MainActor.run {
-                if self?.cacheSize != size { self?.cacheSize = size }
-            }
+            await self?.setCacheSize(size)
         }
+    }
+
+    private func setCacheSize(_ size: Int64) {
+        if cacheSize != size { cacheSize = size }
     }
 
     /// 启动时调用:有上次保存的结果就直接载入,没有再扫描
@@ -847,29 +874,32 @@ final class ViewModel: ObservableObject {
         scanningPath = tr("正在读取上次保存的扫描结果…", "Loading the last saved scan…")
         Task.detached(priority: .userInitiated) { [weak self] in
             let loaded = ScanStore.load(path: url.path)
-            await MainActor.run {
-                guard let self, self.root == nil, self.scanner == nil else { return }
-                self.scanning = false
-                if let loaded {
-                    self.root = loaded.root
-                    self.scanDate = loaded.date
-                    self.isCached = true
-                    self.cacheGeneration += 1
-                    self.cacheInSync = true     // 刚从缓存载入,两边一致
-                    self.unreadableCount = loaded.unreadable
-                    self.unreadableSamples = loaded.samples
-                    // 内存被释放之前停留的文件夹:沿着名字找回去
-                    var node = loaded.root
-                    for name in self.pendingPath {
-                        guard let next = node.children.first(where: { !$0.isAggregate && $0.name == name }) else { break }
-                        node = next
-                    }
-                    self.pendingPath = []
-                    self.current = node
-                } else {
-                    self.scan(url)
-                }
+            await self?.finishCachedLoad(loaded, scanningURL: url)
+        }
+    }
+
+    private func finishCachedLoad(_ loaded: (root: Node, date: Date, unreadable: Int, samples: [String])?,
+                                  scanningURL url: URL) {
+        guard root == nil, scanner == nil else { return }
+        scanning = false
+        if let loaded {
+            root = loaded.root
+            scanDate = loaded.date
+            isCached = true
+            cacheGeneration += 1
+            cacheInSync = true     // 刚从缓存载入,两边一致
+            unreadableCount = loaded.unreadable
+            unreadableSamples = loaded.samples
+            // 内存被释放之前停留的文件夹:沿着名字找回去
+            var node = loaded.root
+            for name in pendingPath {
+                guard let next = node.children.first(where: { !$0.isAggregate && $0.name == name }) else { break }
+                node = next
             }
+            pendingPath = []
+            current = node
+        } else {
+            scan(url)
         }
     }
 
@@ -918,6 +948,7 @@ final class ViewModel: ObservableObject {
     private func saveCache() {
         cacheGeneration += 1
         cacheInSync = false
+        if let root { ScanStore.noteGeneration(cacheGeneration, for: root.url.path) }
         saveCacheTask?.cancel()
         saveCacheTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 800_000_000)
@@ -928,12 +959,10 @@ final class ViewModel: ObservableObject {
                                     unreadable: self.unreadableCount, unreadableSamples: self.unreadableSamples)
             let generation = self.cacheGeneration
             Task.detached(priority: .utility) { [weak self] in
-                var failure: Error?
-                do { try ScanStore.writeLatest(snap) } catch { failure = error }
-                await MainActor.run {
-                    self?.finishCacheWrite(failure, generation: generation)
-                    self?.refreshCacheSize()
-                }
+                let failure: Error?
+                do { try ScanStore.writeLatest(snap, generation: generation); failure = nil }
+                catch { failure = error }
+                await self?.completeCacheWrite(failure, generation: generation)
             }
         }
     }
@@ -948,9 +977,10 @@ final class ViewModel: ObservableObject {
 
     /// 写盘结束(回到主线程)。generation 是开始写盘时的编号:写盘期间又改过内存结果的话,不能标记为已同步
     private func finishCacheWrite(_ error: Error?, generation: Int) {
+        guard generation == cacheGeneration else { return }
         if error == nil {
             cacheWriteWarned = false
-            if generation == cacheGeneration { cacheInSync = true }
+            cacheInSync = true
         } else if !cacheWriteWarned {
             cacheWriteWarned = true      // 连续失败只提醒一次
             errorMessage = tr("没能把扫描结果保存到磁盘(磁盘空间不足?):\(error?.localizedDescription ?? "")\n下次打开时可能显示清理前的旧数据,可以重新扫描。",

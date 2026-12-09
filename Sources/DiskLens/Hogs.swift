@@ -230,17 +230,18 @@ extension ViewModel {
                 }
                 return results.compactMap { $0 }.filter { $0.size > 0 }.sorted { $0.size > $1.size }
             }
-            await MainActor.run {
-                guard let self else { return }
-                self.hogs = items
-                self.hogsLoading = false
-                if self.hogsQueued {
-                    let next = self.hogsQueuedURLs
-                    self.hogsQueued = false
-                    self.hogsQueuedURLs = []
-                    self.refreshHogs(affecting: next)
-                }
-            }
+            await self?.finishHogsRefresh(items)
+        }
+    }
+
+    private func finishHogsRefresh(_ items: [HogItem]) {
+        hogs = items
+        hogsLoading = false
+        if hogsQueued {
+            let next = hogsQueuedURLs
+            hogsQueued = false
+            hogsQueuedURLs = []
+            refreshHogs(affecting: next)
         }
     }
 

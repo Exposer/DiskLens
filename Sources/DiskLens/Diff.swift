@@ -100,7 +100,7 @@ enum DiffEngine {
         let kidNew = kids.reduce(Int64(0)) { $0 + $1.new }
         let restOld = os - kidOld
         let restNew = ns - kidNew
-        if !kids.isEmpty, abs(restNew - restOld) >= threshold {
+        if abs(restNew - restOld) >= threshold {
             kids.append(DiffNode(name: tr("其他(小文件等)", "Other (small items)"), url: ref.url,
                                  isDir: false, isOther: true, old: max(0, restOld), new: max(0, restNew),
                                  children: []))

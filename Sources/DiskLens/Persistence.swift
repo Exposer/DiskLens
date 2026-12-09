@@ -25,7 +25,29 @@ struct ScanSnapshot: Codable {
     var unreadableSamples: [String]? = nil
 }
 
+final class CacheWriteGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var generations: [String: Int] = [:]
+
+    func advance(path: String, generation: Int) {
+        lock.lock(); defer { lock.unlock() }
+        generations[path] = max(generations[path] ?? generation, generation)
+    }
+
+    func accepts(path: String, generation: Int) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return generation >= (generations[path] ?? generation)
+    }
+}
+
 enum ScanStore {
+    private static let writeLock = NSLock()
+    private static let writeGate = CacheWriteGate()
+
+    static func noteGeneration(_ generation: Int, for path: String) {
+        writeGate.advance(path: path, generation: generation)
+    }
+
     static var directory: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("DiskLens", isDirectory: true)
@@ -59,10 +81,11 @@ enum ScanStore {
         var id: URL { url }
     }
 
-    /// 文件名:hist-<路径哈希>-<扫描时间戳>-<总大小>.json
-    private static func historyFile(_ path: String, date: Date, size: Int64) -> URL {
+    /// 文件名:hist-<路径哈希>-<扫描时间戳>-<总大小>-<唯一标记>.json
+    static func historyFile(_ path: String, date: Date, size: Int64) -> URL {
+        // Keep sub-second scans distinct, and include a nonce in case dates round to the same instant.
         historyDirectory.appendingPathComponent(
-            "hist-\(hashString(path))-\(Int(date.timeIntervalSince1970))-\(size).json")
+            "hist-\(hashString(path))-\(date.timeIntervalSince1970)-\(size)-\(UUID().uuidString).json")
     }
 
     /// 某个目录的历史快照,最新的在前
@@ -177,14 +200,18 @@ enum ScanStore {
     // MARK: 读写
 
     /// 只更新“最新结果”(清理文件之后用;不产生新的历史快照)
-    static func writeLatest(_ snap: ScanSnapshot) throws {
+    static func writeLatest(_ snap: ScanSnapshot, generation: Int) throws {
+        writeLock.lock(); defer { writeLock.unlock() }
+        guard writeGate.accepts(path: snap.path, generation: generation) else { return }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let data = try pack(snap)
         try data.write(to: fileURL(for: snap.path), options: .atomic)
     }
 
     /// 一次完整扫描结束后:更新“最新结果”,并另存一份历史快照
-    static func write(_ snap: ScanSnapshot) throws {
+    static func write(_ snap: ScanSnapshot, generation: Int) throws {
+        writeLock.lock(); defer { writeLock.unlock() }
+        guard writeGate.accepts(path: snap.path, generation: generation) else { return }
         let fm = FileManager.default
         try fm.createDirectory(at: historyDirectory, withIntermediateDirectories: true)
 

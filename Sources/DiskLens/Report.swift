@@ -248,10 +248,17 @@ enum ReportBuilder {
     // MARK: CSV
 
     private static func field(_ s: String) -> String {
-        // 以 = + - @ 或制表符 / 回车开头的单元格,Excel / Numbers 会当成公式执行(文件名完全可以是 =HYPERLINK(...)):
+        // 以 = + - @ 开头(即使前面有空白),或以制表符 / 换行开头的单元格可能被表格软件当成公式:
         // 前面加一个单引号,让它只当文本显示
         var v = s
-        if let c = v.unicodeScalars.first, "=+-@\t\r".unicodeScalars.contains(c) { v = "'" + v }
+        let whitespace = CharacterSet.whitespacesAndNewlines
+        let firstNonWhitespace = v.unicodeScalars.first { !whitespace.contains($0) }
+        let formulaPrefix = "=+-@".unicodeScalars
+        let controlPrefix = "\t\r\n".unicodeScalars
+        if firstNonWhitespace.map({ formulaPrefix.contains($0) }) == true
+            || v.unicodeScalars.first.map({ controlPrefix.contains($0) }) == true {
+            v = "'" + v
+        }
         return "\"" + v.replacingOccurrences(of: "\"", with: "\"\"") + "\""
     }
 

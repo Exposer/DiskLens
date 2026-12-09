@@ -122,6 +122,22 @@ final class DiskLensTests: XCTestCase {
         XCTAssertEqual(r.delta, 0)
     }
 
+    func testDiffShowsOtherWhenOnlySmallItemsChange() {
+        let oldSmall = Node(name: "小文件 / Small items", isDir: false, size: 3 * mb)
+        oldSmall.isAggregate = true
+        let newSmall = Node(name: "小文件 / Small items", isDir: false, size: 5 * mb)
+        newSmall.isAggregate = true
+        let old = dir("root", [dir("folder", [oldSmall], rootPath: "/tmp/dl-test/folder")], rootPath: "/tmp/dl-test")
+        let new = dir("root", [dir("folder", [newSmall], rootPath: "/tmp/dl-test/folder")], rootPath: "/tmp/dl-test")
+
+        let result = DiffEngine.compute(old: old, oldDate: Date(timeIntervalSince1970: 1),
+                                        new: new, newDate: Date(timeIntervalSince1970: 2))
+        XCTAssertEqual(result.tree.count, 1)
+        guard let folder = result.tree.first else { return XCTFail("Expected the changed folder") }
+        XCTAssertEqual(folder.children.first?.isOther, true)
+        XCTAssertEqual(folder.children.first?.delta, 2 * mb)
+    }
+
     // MARK: 空间不足的阈值
 
     func testLowSpaceRules() {
@@ -157,6 +173,13 @@ final class DiskLensTests: XCTestCase {
         XCTAssertTrue(csv.contains("\"normal.bin\""))
     }
 
+    func testCSVNeutralisesFormulaLikeNamesAfterWhitespace() {
+        let root = dir("root", [file("  =HYPERLINK(x).bin", 3), file("\t@SUM(x).bin", 4)], rootPath: "/tmp/dl-test")
+        let csv = ReportBuilder.csv(root: root)
+        XCTAssertTrue(csv.contains("\"'  =HYPERLINK(x).bin\""))
+        XCTAssertTrue(csv.contains("\"'\t@SUM(x).bin\""))
+    }
+
     // MARK: 缓存
 
     func testSnapshotSurvivesCompressionRoundTrip() throws {
@@ -190,7 +213,55 @@ final class DiskLensTests: XCTestCase {
         XCTAssertEqual(ScanStore.unpack(plain), plain)
     }
 
-    // MARK: 收集器
+    func testHistoryFilesRemainUniqueForSameDateAndSize() {
+        let date = Date(timeIntervalSince1970: 1_700_000_000.123)
+        let first = ScanStore.historyFile("/tmp/dl-test", date: date, size: 10 * mb)
+        let second = ScanStore.historyFile("/tmp/dl-test", date: date, size: 10 * mb)
+        XCTAssertNotEqual(first, second)
+    }
+
+    func testCacheWriteGateRejectsOlderGeneration() {
+        let gate = CacheWriteGate()
+        gate.advance(path: "/tmp/dl-test", generation: 1)
+        XCTAssertTrue(gate.accepts(path: "/tmp/dl-test", generation: 1))
+        gate.advance(path: "/tmp/dl-test", generation: 2)
+        XCTAssertFalse(gate.accepts(path: "/tmp/dl-test", generation: 1))
+        XCTAssertTrue(gate.accepts(path: "/tmp/dl-test", generation: 2))
+        XCTAssertTrue(gate.accepts(path: "/tmp/other", generation: 1))
+    }
+
+    // MARK: 重复文件范围与收集器
+
+    func testDuplicateFinderSkipsExcludedRootFolders() {
+        XCTAssertTrue(DupFinder.shouldSkipRoot(URL(fileURLWithPath: "/tmp/project/.git")))
+        XCTAssertTrue(DupFinder.shouldSkipRoot(URL(fileURLWithPath: "/tmp/project/node_modules")))
+        XCTAssertTrue(DupFinder.shouldSkipRoot(URL(fileURLWithPath: "/Applications/Test.app")))
+        XCTAssertFalse(DupFinder.shouldSkipRoot(URL(fileURLWithPath: "/tmp/project")))
+    }
+
+    @MainActor func testResetDuplicateSearchCancelsOldJobAndClearsResults() {
+        let vm = ViewModel()
+        let job = DupJob()
+        vm.dupJob = job
+        vm.dupState = .running
+        vm.dupStatus = "Searching"
+        vm.dupStopped = true
+        vm.dupScope = URL(fileURLWithPath: "/tmp/old")
+        vm.dupGroups = [DupGroup(size: mb, files: [
+            DupFile(url: URL(fileURLWithPath: "/tmp/a"), mod: nil),
+            DupFile(url: URL(fileURLWithPath: "/tmp/b"), mod: nil)
+        ])]
+
+        vm.resetDuplicateSearch()
+
+        XCTAssertTrue(job.isCancelled)
+        XCTAssertNil(vm.dupJob)
+        XCTAssertEqual(vm.dupState, .idle)
+        XCTAssertTrue(vm.dupGroups.isEmpty)
+        XCTAssertTrue(vm.dupStatus.isEmpty)
+        XCTAssertFalse(vm.dupStopped)
+        XCTAssertNil(vm.dupScope)
+    }
 
     private func standalone(_ path: String, isDir: Bool = false) -> Node {
         Node(url: URL(fileURLWithPath: path), isDir: isDir, size: mb)

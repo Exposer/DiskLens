@@ -22,6 +22,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). `0.1.0`–`0.23.
 - **Trashing many collected items no longer freezes the app**: moving thousands of items to the Trash (for example after "Keep the oldest of each") re-scanned the whole Collector once per item; it is now cleaned up in a single pass. / **移到废纸篓时不再卡住**:一次移走几千个收集项(比如「每组保留最早的」之后)时,以前每移走一项都要把整个收集器重新扫一遍;现在一次完成清理。
 - **The Collector stays responsive with thousands of items**: its chips are now created as you scroll, instead of all being rebuilt on every redraw. / **收集器里有几千项时依然流畅**:收集器的小标签改为滚动时按需创建,不再每次重绘都全部重建。
 - **The cache is no longer marked up to date while a newer cleanup is still being written**: a scan that finished during a cleanup could mark the saved result as in sync before the cleaned-up result reached the disk, so after the memory was released the pre-cleanup numbers could come back. / **写盘期间又清理过时,缓存不再误判为已同步**:扫描结束时如果正在清理,保存的结果可能在清理后的版本写入磁盘之前就被标记为已同步;之后内存释放再载入时,可能带回清理前的旧数字。
+- **Compare, duplicate search and CSV export handle edge cases safely**: changes made only by small files now appear in Compare, excluded folders stay excluded when selected directly, starting a new scan cancels duplicate results from the old scope, formula-like CSV names remain plain text even after leading whitespace, rapid scans keep distinct history snapshots, and an older cache write can no longer overwrite a newer result. / **对比、重复文件查找和 CSV 导出在边界情况下也保持准确安全**:只有小文件变化时「对比」现在也会显示;直接选中被排除的目录仍会跳过;开始新扫描会清除旧范围的重复结果;带前导空白的公式样式文件名在 CSV 中也会作为纯文本;快速连续扫描会分别保留历史快照;旧缓存写入也不会再覆盖新结果。
 
 ## [1.2] - 2026-11-14
 

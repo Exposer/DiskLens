@@ -45,16 +45,27 @@ enum DupFinder {
     private static let systemRoots: Set<String> = ["/System", "/Library", "/usr", "/opt", "/bin", "/sbin",
                                                     "/etc", "/var", "/private", "/cores", "/Applications"]
 
+    static func shouldSkipRoot(_ root: URL) -> Bool {
+        let root = root.standardizedFileURL
+        let library = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library").standardizedFileURL
+        return urlIsInside(root, of: library)
+            || skipNames.contains(root.lastPathComponent)
+            || root.pathExtension.lowercased() == "app"
+    }
+
     static func find(root: URL, minSize: Int64, job: DupJob) -> [DupGroup] {
         let fm = FileManager.default
         let keys: [URLResourceKey] = [.isRegularFileKey, .isSymbolicLinkKey, .isDirectoryKey,
                                       .fileSizeKey, .contentModificationDateKey]
+        let normalizedRoot = root.standardizedFileURL
         let libraryURL = fm.homeDirectoryForCurrentUser.appendingPathComponent("Library").standardizedFileURL
         let libraryPath = libraryURL.path
-        // 查找范围本身就在 ~/Library 里(枚举器不会把起点当作条目返回):直接不查,和界面上写的“跳过 ~/Library”一致
-        if urlIsInside(root, of: libraryURL) { return [] }
+        // 枚举器不会把起点本身当作条目返回,所以在起点就是排除目录时必须提前退出。
+        // 否则直接选中 .git / node_modules / .app 等目录会绕过下面的 skipDescendants 规则。
+        if shouldSkipRoot(normalizedRoot) { return [] }
         // 与扫描器一致:不进入其它卷(外接盘、网络盘、磁盘映像),也不进入 /Volumes、云盘目录等
-        let blockedMounts = DiskScanner.blockedMountPaths(root: root)
+        let blockedMounts = DiskScanner.blockedMountPaths(root: normalizedRoot)
 
         // 1. 列出文件,按大小分组(跳过 .app 等包内部、.git、node_modules、~/Library)
         job.set(tr("正在列出文件…", "Listing files…"))
@@ -208,6 +219,18 @@ enum DupFinder {
 // MARK: - ViewModel 扩展
 
 extension ViewModel {
+    func resetDuplicateSearch() {
+        dupJob?.cancel()
+        dupJob = nil
+        dupTimer?.invalidate()
+        dupTimer = nil
+        dupGroups = []
+        dupState = .idle
+        dupStatus = ""
+        dupStopped = false
+        dupScope = nil
+    }
+
     func startDuplicateSearch() {
         guard dupState != .running, let folder = current?.url else { return }
         let job = DupJob()
@@ -231,14 +254,16 @@ extension ViewModel {
             let groups: [DupGroup] = await runBlocking(qos: .utility) {
                 DupFinder.find(root: folder, minSize: minSize, job: job)
             }
-            await MainActor.run {
-                guard let self, self.dupJob === job else { return }
-                self.dupTimer?.invalidate()
-                self.dupGroups = groups
-                self.dupStopped = job.isCancelled
-                self.dupState = .done
-            }
+            await self?.finishDuplicateSearch(groups, job: job)
         }
+    }
+
+    private func finishDuplicateSearch(_ groups: [DupGroup], job: DupJob) {
+        guard dupJob === job else { return }
+        dupTimer?.invalidate()
+        dupGroups = groups
+        dupStopped = job.isCancelled
+        dupState = .done
     }
 
     func stopDuplicateSearch() {
