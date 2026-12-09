@@ -659,7 +659,7 @@ struct CollectorView: View {
                         .foregroundStyle(.secondary)
                 } else {
                     ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
+                        LazyHStack(spacing: 8) {
                             ForEach(vm.collected) { n in chip(n) }
                         }
                         .padding(.horizontal, 8)

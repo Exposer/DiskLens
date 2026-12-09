@@ -721,8 +721,8 @@ final class ViewModel: ObservableObject {
         collectedPathSet = Set(cache.values)
     }
 
-    /// 路径本身或它的某一级上级在集合里。`strict` = 只看上级,不算它自己
-    private func pathIsCovered(_ p: String, by set: Set<String>, strict: Bool = false) -> Bool {
+    /// 路径本身或它的某一级上级在集合里。`strict` = 只看上级,不算它自己(测试和移除收集项时共用)
+    func pathIsCovered(_ p: String, by set: Set<String>, strict: Bool = false) -> Bool {
         if set.isEmpty { return false }
         if !strict, set.contains(p) { return true }
         var s = Substring(p)
@@ -800,8 +800,8 @@ final class ViewModel: ObservableObject {
                                      unreadable: denied.count, unreadableSamples: denied.samples)
             // 在写入新快照之前,取出上一次扫描的大小,用来提示“比上次多了多少”
             let prev = s.wasCancelled ? nil : ScanStore.previousSummary(for: url.path, before: date)
-            let accepted = await MainActor.run { () -> Bool in
-                guard let self, self.scanner === s else { return false }
+            let accepted = await MainActor.run { () -> Int? in
+                guard let self, self.scanner === s else { return nil }
                 self.timer?.invalidate()
                 self.root = r
                 self.current = r
@@ -815,14 +815,14 @@ final class ViewModel: ObservableObject {
                 self.unreadableSamples = un.samples
                 self.scanDelta = prev.map { ScanDelta(prevDate: $0.date, prevSize: $0.size, newSize: r.size) }
                 self.scanning = false
-                return true
+                return self.cacheGeneration
             }
-            // 被取消的扫描结果不完整,不保存
-            if accepted, !s.wasCancelled, let snap {
+            // 被取消的扫描结果不完整,不保存。带上接受时的编号:写盘期间如果又清理过,编号对不上,不能标记为已同步
+            if let generation = accepted, !s.wasCancelled, let snap {
                 var failure: Error?
                 do { try ScanStore.write(snap) } catch { failure = error }
                 await MainActor.run {
-                    self?.finishCacheWrite(failure, generation: nil)
+                    self?.finishCacheWrite(failure, generation: generation)
                     self?.refreshCacheSize()
                 }
             }
@@ -946,11 +946,11 @@ final class ViewModel: ObservableObject {
     private var cacheGeneration = 0
     private var cacheWriteWarned = false
 
-    /// 写盘结束(回到主线程)。generation 为 nil 表示这是刚扫完的第一次写入
-    private func finishCacheWrite(_ error: Error?, generation: Int?) {
+    /// 写盘结束(回到主线程)。generation 是开始写盘时的编号:写盘期间又改过内存结果的话,不能标记为已同步
+    private func finishCacheWrite(_ error: Error?, generation: Int) {
         if error == nil {
             cacheWriteWarned = false
-            if generation == nil || generation == cacheGeneration { cacheInSync = true }
+            if generation == cacheGeneration { cacheInSync = true }
         } else if !cacheWriteWarned {
             cacheWriteWarned = true      // 连续失败只提醒一次
             errorMessage = tr("没能把扫描结果保存到磁盘(磁盘空间不足?):\(error?.localizedDescription ?? "")\n下次打开时可能显示清理前的旧数据,可以重新扫描。",
@@ -975,6 +975,7 @@ final class ViewModel: ObservableObject {
     func trashItems(_ nodes: [Node]) {
         var failures: [String] = []
         var trashed: [URL] = []      // 这次真正移走的路径:之后只重新统计和它们有关的占用大户
+        var trashedPaths = Set<String>()   // 同上,标准化后的路径:收集器里的项目据此一次性移除
         for n in nodes {
             // 路径已经无从得知的节点(见 Node.isOrphan)绝不能拿去删
             if n.isOrphan {
@@ -986,6 +987,7 @@ final class ViewModel: ObservableObject {
                 let url = n.url
                 try FileManager.default.trashItem(at: url, resultingItemURL: nil)
                 trashed.append(url)
+                trashedPaths.insert(url.standardizedFileURL.path)
                 // 占用大户这类独立节点不在扫描树里:按路径找到树里对应的节点再摘除
                 if n.parent != nil {
                     detach(n)
@@ -994,9 +996,16 @@ final class ViewModel: ObservableObject {
                 } else {
                     detachUntracked(n.url, size: n.size, isDir: n.isDir)
                 }
-                collected.removeAll { urlIsInside($0.url, of: n.url) }
             } catch {
                 failures.append("\(n.name): \(error.localizedDescription)")
+            }
+        }
+        // 收集器里落在被移走路径之下(或正是它)的项目,在这里一次性移除。
+        // 以前每移走一项就对整个收集器重新 removeAll,每次都要重新标准化路径,几千项时主线程会卡住很久。
+        if !trashedPaths.isEmpty {
+            collected.removeAll {
+                pathIsCovered(collectedPathCache[ObjectIdentifier($0)] ?? $0.url.standardizedFileURL.path,
+                              by: trashedPaths)
             }
         }
         hovered = nil

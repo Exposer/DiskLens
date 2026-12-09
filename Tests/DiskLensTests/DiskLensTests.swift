@@ -222,6 +222,17 @@ final class DiskLensTests: XCTestCase {
         XCTAssertFalse(vm.isCoveredByCollectedFolder(URL(fileURLWithPath: "/t/a")), "自己不算上级")
     }
 
+    /// 移到废纸篓之后,收集器里落在被移走路径下的项目要一起移除(批量移除用的就是这套规则),
+    /// 名字只是前缀相同的兄弟项目必须保留
+    @MainActor func testCollectorRemovalFollowsPathComponents() {
+        let vm = ViewModel()
+        vm.collect(contentsOf: [standalone("/t/a/x.bin"), standalone("/t/ab/y.bin"), standalone("/t/a2", isDir: true)])
+        XCTAssertEqual(vm.collected.count, 3)
+        let trashed: Set<String> = ["/t/a"]
+        vm.collected.removeAll { vm.pathIsCovered($0.url.path, by: trashed) }
+        XCTAssertEqual(Set(vm.collected.map { $0.url.path }), ["/t/ab/y.bin", "/t/a2"])
+    }
+
     /// 每组始终留一份:保留的那份先从收集器里拿出来,其余批量收集
     @MainActor func testKeepOnlyAlwaysLeavesOneCopy() {
         let vm = ViewModel()
