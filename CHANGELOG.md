@@ -10,8 +10,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). `0.1.0`–`0.23.
 
 ### Added / 新增
 - Unit tests for the Collector (batch collecting, nested items, "keep one copy"). / 新增收集器的单元测试(批量收集、嵌套项、「保留一份」)。
+- Unit test for the menu bar's compact size format. / 新增菜单栏短格式大小的单元测试。
 
 ### Fixed / 修复
+- **Scanning an app bundle directly no longer mislabels everything**: choosing a `.app` bundle with "Choose Folder…" counted the files inside it by their own extensions (video, code, …) instead of as "Applications", so the type totals disagreed with the chart. / **直接扫描应用包不再把内容分错类**:用「选择文件夹…」选中一个 `.app` 时,里面的文件以前按自己的扩展名分类(视频、代码……),而不是算作「应用程序」,类型汇总和图表对不上。
+- **The menu bar no longer shows "0 GB" when less than ~500 MB is free**: it now switches to MB (and KB) below 1 GB. / **磁盘可用空间不足约 500 MB 时菜单栏不再显示 "0 GB"**:现在小于 1 GB 时改用 MB(和 KB)显示。
 - **Duplicate finder no longer offers files from dependency folders**: virtual environments and dependency / build folders (`.venv`, `site-packages`, `Pods`, `.gradle`, `.cargo`, `DerivedData`…) and system folders (`/System`, `/Library`, `/usr`, `/opt`…) are skipped, because identical files there are almost always deliberate copies and "Keep the oldest of each" would break the other projects. / **重复文件查找不再列出依赖目录里的文件**:虚拟环境、依赖和构建目录(`.venv`、`site-packages`、`Pods`、`.gradle`、`.cargo`、`DerivedData` 等)以及系统目录(`/System`、`/Library`、`/usr`、`/opt` 等)不再参与查找——那里的相同文件几乎都是故意各存一份的,「保留最早的」会把其它项目弄坏。
 - **"Keep the oldest of each" no longer freezes the app on long lists**: adding thousands of files to the Collector used to recompute the whole Collector for every file; it is now done in one batch, and the "already in the Collector" check no longer slows down as the Collector grows. / **「每组保留最早的」在大列表上不再卡死**:以前往收集器里加几千个文件时,每加一个就要重算整个收集器;现在一次批量完成,「是否已在收集器里」的判断也不再随收集器变大而变慢。
 - **Window no longer comes back empty after memory was released**: if the window reappeared any way other than the Dock or menu bar (for example from the Window menu), the saved scan was not reloaded and you saw a blank window. It is reloaded whenever the window becomes active. / **内存释放后窗口不再空白**:窗口如果不是从 Dock 或菜单栏、而是从别的途径(比如「窗口」菜单)重新出现,以前不会重新载入已保存的扫描结果,看到的是一个空窗口。现在只要窗口变为活动窗口就会重新载入。

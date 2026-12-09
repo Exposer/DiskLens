@@ -225,6 +225,9 @@ final class DiskScanner: @unchecked Sendable {
     func scan(_ url: URL) -> Node {
         computeBlockedMounts(root: url)
         let root = Node(url: url, isDir: true)
+        // 扫描目标本身就是 .app 包时(通过「选择文件夹…」选中了它),里面的每个文件都算“应用程序”。
+        // 以前顶层一律按 inApp: false 处理,类型汇总和图表(isInsideApp 认为在 App 里)对不上。
+        let rootInApp = url.pathExtension.lowercased() == "app"
         let entries = list(url)
         var results = [Node?](repeating: nil, count: entries.count)
         let resultLock = NSLock()
@@ -235,13 +238,13 @@ final class DiskScanner: @unchecked Sendable {
             if e.isDir {
                 group.enter()
                 DispatchQueue.global(qos: .userInitiated).async {
-                    self.buildAsync(e.url, inApp: false, depth: 1) { n in
+                    self.buildAsync(e.url, inApp: rootInApp, depth: 1) { n in
                         resultLock.lock(); results[i] = n; resultLock.unlock()
                         group.leave()
                     }
                 }
             } else {
-                let n = build(e.url, isDir: false, size: e.size, mod: e.mod, inApp: false)
+                let n = build(e.url, isDir: false, size: e.size, mod: e.mod, inApp: rootInApp)
                 // 异步目录任务也在写 results,必须同一把锁,否则是对 Array 的并发写
                 resultLock.lock(); results[i] = n; resultLock.unlock()
             }
@@ -252,7 +255,7 @@ final class DiskScanner: @unchecked Sendable {
         resultLock.unlock()
         var cats = [Int64](repeating: 0, count: Category.count)
         for n in top {
-            let t = n.categoryTotals(inApp: false)
+            let t = n.categoryTotals(inApp: rootInApp)
             for i in 0..<Category.count { cats[i] += t[i] }
         }
         root.cats = cats

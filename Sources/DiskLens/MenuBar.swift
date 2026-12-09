@@ -6,11 +6,16 @@ import ServiceManagement
 // 关掉主窗口不会退出 DiskLens(窗口只是被隐藏),所以磁盘监控和菜单栏图标会继续工作;
 // 要退出,请用菜单栏图标里的「退出 DiskLens」或 ⌘Q。
 
-/// 菜单栏上用的短格式大小,例如 38 GB / 1.2 TB
+/// 菜单栏上用的短格式大小,例如 38 GB / 1.2 TB。
+/// 小于 1 GB 时以前会显示成 "0 GB"(0.4 GB 四舍五入也是 0),现在改用 MB / KB
 func compactSize(_ bytes: Int64) -> String {
     let b = Double(bytes)
     if b >= 1e12 { return String(format: "%.1f TB", b / 1e12) }
-    return String(format: "%.0f GB", b / 1e9)
+    if b >= 1e9 { return String(format: "%.0f GB", b / 1e9) }
+    let mb = b / 1e6
+    if mb >= 999.5 { return String(format: "%.0f GB", b / 1e9) } // 999.6 MB 显示 "1 GB",不是 "1000 MB"
+    if mb >= 1 { return String(format: "%.0f MB", mb) }
+    return String(format: "%.0f KB", b / 1e3)
 }
 
 // MARK: - AppDelegate:关窗口不退出,点 Dock 图标恢复窗口

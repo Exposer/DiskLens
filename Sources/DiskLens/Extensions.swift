@@ -44,10 +44,12 @@ enum ExtStats {
     /// 在子文件夹里,只能用扫描树统计 2MB 以上的文件,小文件合并成一行(exact = false)。
     static func stats(for cur: Node, root: Node?) -> (stats: [ExtStat], small: Int64, exact: Bool) {
         if let root, cur === root, let totals = root.extTotals {
+            // 扫描根目录本身就是 .app 包时,里面的文件都算“应用程序”(和扫描器、图表一致)
+            let inApp = root.isInsideApp
             let list = totals.map { (key, t) -> ExtStat in
                 let sample = URL(fileURLWithPath: key.isEmpty ? "/x" : "/x.\(key)")
                 return ExtStat(ext: key, bytes: t.bytes, count: t.count,
-                               category: Category.of(sample, inApp: false))
+                               category: Category.of(sample, inApp: inApp))
             }
             return (list.sorted { $0.bytes > $1.bytes }, 0, true)
         }

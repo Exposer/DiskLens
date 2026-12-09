@@ -137,6 +137,16 @@ final class DiskLensTests: XCTestCase {
         XCTAssertFalse(LowSpaceRule.gb50.isLow(withPurgeable))
     }
 
+    /// 菜单栏短格式:小于 1 GB 不能显示成 "0 GB",要用 MB / KB
+    func testCompactSizeFormat() {
+        XCTAssertEqual(compactSize(1_200_000_000_000), "1.2 TB")
+        XCTAssertEqual(compactSize(38_000_000_000), "38 GB")
+        XCTAssertEqual(compactSize(400_000_000), "400 MB")     // 以前是 "0 GB"
+        XCTAssertEqual(compactSize(999_600_000), "1 GB")       // 不能显示 "1000 MB"
+        XCTAssertEqual(compactSize(500_000), "500 KB")
+        XCTAssertEqual(compactSize(0), "0 KB")
+    }
+
     // MARK: 导出
 
     /// 以 = 开头的文件名不能被表格软件当成公式执行
