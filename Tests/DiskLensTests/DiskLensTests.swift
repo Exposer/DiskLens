@@ -639,6 +639,74 @@ final class DiskLensTests: XCTestCase {
         XCTAssertEqual(v("x", .external).used, 70)
     }
 
+    // MARK: 清理命令运行
+
+    func testRunnableHogCommandsAreSafeAndNonInteractive() {
+        let runnable = HogCatalog.all.filter { $0.runCommand != nil }
+        XCTAssertFalse(runnable.isEmpty)
+        for d in runnable {
+            let c = d.runCommand ?? ""
+            XCTAssertFalse(c.contains("sudo"), "\(d.id): 不能提权")
+            XCTAssertFalse(c.contains("rm "), "\(d.id): 不能直接 rm")
+            XCTAssertFalse(c.contains(";") || c.contains("&&") || c.contains("|") && !c.contains("||"), "\(d.id): 不能拼接别的命令")
+            XCTAssertNotNil(d.command, "\(d.id): 有运行命令就必须有展示给用户看的命令")
+            XCTAssertTrue(d.level != .info, "\(d.id): 只提示的项目不提供运行")
+        }
+        // Docker:必须是 -f(非交互),而且不能带 -a / --all / --volumes
+        let docker = HogCatalog.all.first { $0.id == "docker" }?.runCommand ?? ""
+        XCTAssertEqual(docker, "docker system prune -f")
+        XCTAssertFalse(docker.contains(" -a") || docker.contains("--all") || docker.contains("--volumes"))
+        // 只做展示的:Ollama 的 list 不是清理命令,不能给运行按钮
+        XCTAssertNil(HogCatalog.all.first { $0.id == "ollama" }?.runCommand)
+    }
+
+    func testShellRunnerCapturesOutputAndExitCode() {
+        let box = LockedString()
+        let code = ShellRunner.run("echo out; echo err 1>&2; exit 3", handle: ShellRunner.Handle()) { box.append($0) }
+        XCTAssertEqual(code, 3)
+        XCTAssertTrue(box.value.contains("out") && box.value.contains("err"), "标准输出和标准错误都要收到")
+    }
+
+    func testShellRunnerFindsToolsAndReportsMissingCommand() {
+        let box = LockedString()
+        XCTAssertEqual(ShellRunner.run("definitely-not-a-real-command-xyz", handle: ShellRunner.Handle()) { box.append($0) }, 127)
+        XCTAssertEqual(ShellRunner.run("true", handle: ShellRunner.Handle()) { _ in }, 0)
+    }
+
+    func testShellRunnerStdinIsClosedSoPromptsDontHang() {
+        // read 读到 EOF 就返回:如果标准输入没接空设备,这里会一直等
+        let code = ShellRunner.run("read answer; echo got:$answer", handle: ShellRunner.Handle()) { _ in }
+        XCTAssertNotEqual(code, -2)
+    }
+
+    func testShellRunnerCanBeCancelled() {
+        let handle = ShellRunner.Handle()
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.4) { handle.cancel() }
+        let t0 = Date()
+        let code = ShellRunner.run("sleep 30", handle: handle) { _ in }
+        XCTAssertEqual(code, -2)
+        XCTAssertLessThan(Date().timeIntervalSince(t0), 10)
+    }
+
+    // MARK: Finder 打开文件夹
+
+    func testFirstFolderPicksFirstDirectoryAndIgnoresFilesAndOtherSchemes() throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent("dl-open-\(UUID().uuidString)")
+        let dir1 = base.appendingPathComponent("one", isDirectory: true)
+        let dir2 = base.appendingPathComponent("two", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir1, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dir2, withIntermediateDirectories: true)
+        let file = base.appendingPathComponent("a.txt")
+        try Data([1]).write(to: file)
+        defer { try? FileManager.default.removeItem(at: base) }
+
+        let found = FolderOpening.firstFolder(in: [URL(string: "https://example.com/x")!, file, dir1, dir2])
+        XCTAssertEqual(found?.lastPathComponent, "one", "跳过网址和普通文件,取第一个文件夹")
+        XCTAssertNil(FolderOpening.firstFolder(in: [file]))
+        XCTAssertNil(FolderOpening.firstFolder(in: []))
+        XCTAssertNil(FolderOpening.firstFolder(in: [URL(fileURLWithPath: "/nonexistent/dl-open")]))
+    }
+
     /// 回归:目录的 getattrlistbulk 记录比文件记录短(没有链接数 / 占用大小),
     /// 记录长度下限不能把目录误判成损坏,否则整盘扫描读空
     func testScanListsDirectoriesWithoutCorruptRecordError() throws {
@@ -700,4 +768,13 @@ final class DiskLensTests: XCTestCase {
         XCTAssertNotNil(warn)
         XCTAssertTrue(warn?.contains("-a") ?? false)
     }
+}
+
+
+/// 测试里收集后台线程回调的输出
+final class LockedString: @unchecked Sendable {
+    private let lock = NSLock()
+    private var s = ""
+    func append(_ x: String) { lock.lock(); s += x; lock.unlock() }
+    var value: String { lock.lock(); defer { lock.unlock() }; return s }
 }

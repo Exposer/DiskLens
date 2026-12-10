@@ -209,6 +209,7 @@ extension ViewModel {
 struct BigFileListView: View {
     @ObservedObject var vm: ViewModel
     let node: Node
+    @FocusState private var searchFocused: Bool
 
     var body: some View {
         let total = vm.bigFiles.reduce(Int64(0)) { $0 + $1.node.size }
@@ -254,6 +255,8 @@ struct BigFileListView: View {
                 TextField(tr("搜索文件名或文件夹名(多个词用空格隔开)", "Search file or folder names (separate words with spaces)"),
                           text: $vm.bigQuery)
                     .textFieldStyle(.plain)
+                    .focused($searchFocused)
+                    .onChange(of: vm.searchFocusTick) { _ in searchFocused = true }
                 if !vm.bigQuery.isEmpty {
                     Button { vm.bigQuery = "" } label: { Image(systemName: "xmark.circle.fill") }
                         .buttonStyle(.borderless)

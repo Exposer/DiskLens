@@ -19,6 +19,7 @@ struct DiskLensApp: App {
         Window("DiskLens", id: "main") {
             RootView(monitor: monitor)
         }
+        .commands { AppCommands() }
 
         MenuBarExtra(isInserted: $showMenuBar) {
             MenuBarContent(monitor: monitor)
@@ -42,6 +43,7 @@ struct RootView: View {
             .onAppear {
                 monitor.start()
                 AppDelegate.shared?.viewModel = vm
+                AppDelegate.shared?.deliverPendingFolder()     // 启动时就带着要扫描的文件夹(拖到 Dock 图标上)
             }
             .background(WindowAccessor { AppDelegate.shared?.adopt($0) })
             .tint(Prefs.theme.accent)

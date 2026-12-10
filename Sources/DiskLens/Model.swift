@@ -746,6 +746,7 @@ final class ViewModel: ObservableObject {
     @Published var topFiles: [Node] = []        // “按类型”模式下,所选类型里最大的文件
     @Published var hogs: [HogItem] = []         // “占用大户”列表
     @Published var hogsLoading = false
+    @Published var hogRun: HogCommandRun?       // 正在运行 / 刚运行完的清理命令(界面据此显示输出窗口)
     @Published var apps: [InstalledApp] = []     // “应用”页:已安装的应用和它们的残留
     @Published var appsLoading = false
     @Published var appChecked: Set<String> = []  // “应用”页里勾选的项目(路径)
@@ -767,6 +768,7 @@ final class ViewModel: ObservableObject {
     @Published var bigMinAgeMonths = 0 { didSet { refreshBigFiles() } }   // 0 = 不限修改时间
     @Published var bigSort: BigSort = .size { didSet { refreshBigFiles() } }
     @Published var bigQuery = "" { didSet { refreshBigFiles() } }          // 名称 / 路径搜索
+    @Published var searchFocusTick = 0          // 每加一次,「大文件」页的搜索框就要一次焦点(⌘F)
     @Published var bigMinSizeMB = 0 { didSet { refreshBigFiles() } }       // 0 = 不限大小
     @Published var bigBasis: BigTimeBasis = .modified { didSet { refreshBigFiles() } }   // 时间筛选 / 排序依据
     @Published var bigLoadingUsage = false      // 正在向 Spotlight 查“最近使用”

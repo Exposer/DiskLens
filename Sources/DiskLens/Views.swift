@@ -371,14 +371,7 @@ struct ContentView: View {
         }
     }
 
-    private func chooseFolder() {
-        let p = NSOpenPanel()
-        p.canChooseDirectories = true
-        p.canChooseFiles = false
-        p.allowsMultipleSelection = false
-        p.prompt = tr("扫描", "Scan")
-        if p.runModal() == .OK, let u = p.url { vm.scan(u) }
-    }
+    private func chooseFolder() { vm.chooseFolderAndScan() }
 }
 
 // MARK: - 清除缓存按钮

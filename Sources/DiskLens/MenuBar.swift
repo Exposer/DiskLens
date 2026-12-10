@@ -84,6 +84,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.servicesProvider = self       // Finder 右键「服务」
+        NSUpdateDynamicServices()
         let d = UserDefaults.standard
         let menuBarOn = d.object(forKey: "showMenuBar") as? Bool ?? true
         let wantsWindow = d.bool(forKey: "loginShowWindow")
@@ -97,6 +99,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    // MARK: 从 Finder 打开文件夹(拖到 Dock 图标上、「打开方式」、右键「服务」)
+
+    /// 还没有窗口 / ViewModel(App 正在启动)时先记下,RootView 准备好之后再交付
+    private var pendingFolder: URL?
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        openFolders(urls)
+    }
+
+    /// Finder 右键 →「服务」→「用 DiskLens 扫描」(见 Info.plist 的 NSServices)
+    @objc func scanFolders(_ pboard: NSPasteboard, userData: String,
+                           error: AutoreleasingUnsafeMutablePointer<NSString>) {
+        let urls = pboard.readObjects(forClasses: [NSURL.self],
+                                      options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+        guard FolderOpening.firstFolder(in: urls) != nil else {
+            error.pointee = "DiskLens can only scan folders." as NSString
+            return
+        }
+        openFolders(urls)
+    }
+
+    /// 选了多个时只扫描第一个文件夹(一次只能扫描一个位置)
+    func openFolders(_ urls: [URL]) {
+        guard let dir = FolderOpening.firstFolder(in: urls) else { return }
+        pendingFolder = dir
+        showMainWindow()
+        deliverPendingFolder()
+    }
+
+    func deliverPendingFolder() {
+        guard let dir = pendingFolder, let vm = viewModel else { return }
+        pendingFolder = nil
+        Task { @MainActor in vm.scan(dir) }
+    }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         showMainWindow()

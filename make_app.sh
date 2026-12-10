@@ -38,6 +38,20 @@ cat > "$APP/Contents/Info.plist" <<EOF
   <key>CFBundleVersion</key><string>$BUILD</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>NSHighResolutionCapable</key><true/>
+  <!-- 文件夹拖到 Dock 图标上 / 右键「打开方式」就能扫描 -->
+  <key>CFBundleDocumentTypes</key><array><dict>
+    <key>CFBundleTypeName</key><string>Folder</string>
+    <key>CFBundleTypeRole</key><string>Viewer</string>
+    <key>LSItemContentTypes</key><array><string>public.folder</string></array>
+    <key>LSHandlerRank</key><string>Alternate</string>
+  </dict></array>
+  <!-- Finder 右键 →「服务」→「用 DiskLens 扫描」:对应 AppDelegate.scanFolders -->
+  <key>NSServices</key><array><dict>
+    <key>NSMenuItem</key><dict><key>default</key><string>用 DiskLens 扫描 (Scan with DiskLens)</string></dict>
+    <key>NSMessage</key><string>scanFolders</string>
+    <key>NSPortName</key><string>DiskLens</string>
+    <key>NSSendFileTypes</key><array><string>public.folder</string></array>
+  </dict></array>
 </dict></plist>
 EOF
 xattr -cr "$APP"

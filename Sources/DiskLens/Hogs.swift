@@ -44,6 +44,10 @@ struct HogDef: Sendable {
     var command: String? = nil    // 推荐的清理命令
     var commandWarningZh: String? = nil  // 复制 / 展示命令时必须一起显示的警告(比如别给命令加更危险的选项)
     var commandWarningEn: String? = nil
+    /// 可以在应用里直接运行的命令(经用户确认)。和展示用的 `command` 不同:必须是非交互写法
+    /// (比如 docker system prune 要加 -f,否则会停在 [y/N] 提示上);不带 sudo;不含比展示命令更激进的选项。
+    /// nil = 不提供运行按钮(只提示 / 需要用户自己判断的命令)
+    var runCommand: String? = nil
 }
 
 struct HogItem: Identifiable, Sendable {
@@ -81,27 +85,29 @@ enum HogCatalog {
                zh: "iOS 模拟器", en: "iOS Simulators",
                descZh: "不要直接删文件夹。建议用命令清理不可用的模拟器。",
                descEn: "Don't delete the folder directly. Use the command to remove unavailable simulators.",
-               level: .caution, collectable: false, command: "xcrun simctl delete unavailable"),
+               level: .caution, collectable: false, command: "xcrun simctl delete unavailable",
+               runCommand: "xcrun simctl delete unavailable"),
         HogDef(id: "brew", path: "Library/Caches/Homebrew",
                zh: "Homebrew 下载缓存", en: "Homebrew Download Cache",
                descZh: "已下载的安装包和旧版本,可以安全清理。",
                descEn: "Downloaded bottles and old versions. Safe to clean.",
-               level: .safe, command: "brew cleanup -s"),
+               level: .safe, command: "brew cleanup -s", runCommand: "brew cleanup -s"),
         HogDef(id: "npm", path: ".npm",
                zh: "npm 缓存", en: "npm Cache",
                descZh: "npm 下载过的包缓存,删除后会按需重新下载。",
                descEn: "Cached packages. They are downloaded again when needed.",
-               level: .safe, command: "npm cache clean --force"),
+               level: .safe, command: "npm cache clean --force", runCommand: "npm cache clean --force"),
         HogDef(id: "yarn", path: "Library/Caches/Yarn",
                zh: "Yarn 缓存", en: "Yarn Cache",
                descZh: "Yarn 的包缓存,可以安全清理。",
                descEn: "Yarn's package cache. Safe to clean.",
-               level: .safe, command: "yarn cache clean"),
+               level: .safe, command: "yarn cache clean", runCommand: "yarn cache clean"),
         HogDef(id: "pnpm", path: "Library/pnpm",
                zh: "pnpm 全局存储", en: "pnpm Store",
                descZh: "各项目通过硬链接共享这里的包。建议用命令清理未被引用的部分。",
                descEn: "Projects share packages here via hard links. Prefer pruning unreferenced packages with the command.",
-               level: .caution, collectable: false, command: "pnpm store prune"),
+               level: .caution, collectable: false, command: "pnpm store prune",
+               runCommand: "pnpm store prune"),
         HogDef(id: "pods", path: "Library/Caches/CocoaPods",
                zh: "CocoaPods 缓存", en: "CocoaPods Cache",
                descZh: "下载过的 Pod 缓存,可以安全清理。",
@@ -116,7 +122,8 @@ enum HogCatalog {
                zh: "pip 缓存", en: "pip Cache",
                descZh: "Python 包的下载缓存,可以安全清理。",
                descEn: "Cached Python packages. Safe to clean.",
-               level: .safe, command: "pip cache purge"),
+               level: .safe, command: "pip cache purge",
+               runCommand: "pip cache purge || pip3 cache purge"),
         HogDef(id: "cargo", path: ".cargo/registry",
                zh: "Cargo 注册表缓存", en: "Cargo Registry",
                descZh: "Rust 依赖的下载缓存,删除后会按需重新下载。",
@@ -128,7 +135,8 @@ enum HogCatalog {
                descEn: "Images, containers and volumes live in a disk image here. Clean with the docker command, not by deleting the folder.",
                level: .caution, collectable: false, command: "docker system prune",
                commandWarningZh: "注意:这条命令会删除已停止的容器、未使用的网络和悬空镜像。不要加 -a:-a 还会删除所有未使用的镜像和全部构建缓存。",
-               commandWarningEn: "This removes stopped containers, unused networks and dangling images. Do not add -a: it also deletes ALL unused images and the whole build cache."),
+               commandWarningEn: "This removes stopped containers, unused networks and dangling images. Do not add -a: it also deletes ALL unused images and the whole build cache.",
+               runCommand: "docker system prune -f"),
         HogDef(id: "caches", path: "Library/Caches",
                zh: "应用缓存 (~/Library/Caches)", en: "App Caches (~/Library/Caches)",
                descZh: "各应用的缓存,应用会按需重建。包含上面 Homebrew、Yarn、pip 等条目,统计会重叠。",
@@ -164,12 +172,12 @@ enum HogCatalog {
                zh: "Conda 包缓存", en: "Conda Package Cache",
                descZh: "conda 下载过的安装包,清理后按需重新下载。",
                descEn: "Downloaded conda packages. Fetched again when needed.",
-               level: .safe, command: "conda clean --all"),
+               level: .safe, command: "conda clean --all", runCommand: "conda clean --all -y"),
         HogDef(id: "gomod", path: "go/pkg/mod",
                zh: "Go 模块缓存", en: "Go Module Cache",
                descZh: "Go 依赖的下载缓存,清理后按需重新下载。",
                descEn: "Downloaded Go modules. Fetched again when needed.",
-               level: .safe, command: "go clean -modcache"),
+               level: .safe, command: "go clean -modcache", runCommand: "go clean -modcache"),
         HogDef(id: "maven", path: ".m2/repository",
                zh: "Maven 本地仓库", en: "Maven Local Repository",
                descZh: "Maven 下载过的依赖,清理后下次构建会重新下载;本地 install 的私有构件会丢,请先确认。",
@@ -179,7 +187,7 @@ enum HogCatalog {
                zh: "uv 缓存", en: "uv Cache",
                descZh: "uv 的 Python 包缓存,可以安全清理。",
                descEn: "uv's Python package cache. Safe to clean.",
-               level: .safe, command: "uv cache clean"),
+               level: .safe, command: "uv cache clean", runCommand: "uv cache clean"),
         HogDef(id: "android-avd", path: ".android/avd",
                zh: "Android 模拟器设备", en: "Android Virtual Devices",
                descZh: "每个虚拟设备都有完整的磁盘映像。删除后需要在 Android Studio 里重新创建。",
@@ -368,6 +376,8 @@ extension ViewModel {
 
 struct HogListView: View {
     @ObservedObject var vm: ViewModel
+    /// 等用户确认要不要运行的清理命令
+    @State private var confirmRun: HogItem?
 
     /// 可放进收集器的“可清理”项,去掉被其他项包含的(避免重复计算)
     private var safeItems: [HogItem] {
@@ -407,8 +417,27 @@ struct HogListView: View {
                     .padding(6)
             }
         }
+        .alert(tr("运行清理命令?", "Run this cleanup command?"),
+               isPresented: Binding(get: { confirmRun != nil }, set: { if !$0 { confirmRun = nil } }),
+               presenting: confirmRun) { item in
+            Button(tr("运行", "Run"), role: .destructive) { vm.runHogCommand(item) }
+            Button(tr("取消", "Cancel"), role: .cancel) {}
+        } message: { item in
+            Text(confirmMessage(item))
+        }
+        .sheet(item: $vm.hogRun) { run in
+            HogCommandSheet(vm: vm, run: run)
+        }
         // 切到这一页时 viewMode 的 didSet 已经开始统计了:这里再调用会被排队,整套位置(包括整个 ~/Library/Caches)要量两遍
         .onAppear { if vm.hogs.isEmpty && !vm.hogsLoading { vm.refreshHogs() } }
+    }
+
+    private func confirmMessage(_ item: HogItem) -> String {
+        var m = (item.def.runCommand ?? "") + "\n\n" + item.desc
+        if let w = item.commandWarning { m += "\n\n" + w }
+        m += "\n\n" + tr("命令会在你的用户权限下运行,不使用管理员权限;运行中可以随时停止。",
+                          "It runs with your own user permissions, never as administrator, and you can stop it any time.")
+        return m
     }
 
     private var header: some View {
@@ -478,6 +507,16 @@ struct HogListView: View {
                         }
                         .buttonStyle(.borderless)
                         .help(tr("复制命令", "Copy command"))
+                        if item.def.runCommand != nil {
+                            Button {
+                                confirmRun = item
+                            } label: {
+                                Label(tr("运行…", "Run…"), systemImage: "play.fill").font(.caption)
+                            }
+                            .buttonStyle(.borderless)
+                            .disabled(vm.hogRun?.running == true)
+                            .help(tr("在 DiskLens 里运行这条命令(会先让你确认)", "Run this command inside DiskLens (asks for confirmation first)"))
+                        }
                     }
                 }
                 if let warn = item.commandWarning {
