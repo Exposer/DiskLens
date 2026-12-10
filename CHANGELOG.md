@@ -8,6 +8,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). `0.1.0`–`0.23.
 
 ## [Unreleased]
 
+## [1.3] - 2026-12-09
+
 ### Added / 新增
 - Unit tests for the Collector (batch collecting, nested items, "keep one copy"). / 新增收集器的单元测试(批量收集、嵌套项、「保留一份」)。
 - Unit test for the menu bar's compact size format. / 新增菜单栏短格式大小的单元测试。
