@@ -12,6 +12,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). `0.1.0`–`0.23.
 - Unit tests for the Collector (batch collecting, nested items, "keep one copy"). / 新增收集器的单元测试(批量收集、嵌套项、「保留一份」)。
 - Unit test for the menu bar's compact size format. / 新增菜单栏短格式大小的单元测试。
 - Unit tests for the Compare "Other" row and for the duplicate search's "Stopping…" status. / 新增「对比」里「其他」一行和查重「正在停止…」状态的单元测试。
+- Unit test for keeping a collected Space Hog's size in sync. / 新增收集器中占用大户大小同步的单元测试。
 
 ### Fixed / 修复
 - **Scanning an app bundle directly no longer mislabels everything**: choosing a `.app` bundle with "Choose Folder…" counted the files inside it by their own extensions (video, code, …) instead of as "Applications", so the type totals disagreed with the chart. / **直接扫描应用包不再把内容分错类**:用「选择文件夹…」选中一个 `.app` 时,里面的文件以前按自己的扩展名分类(视频、代码……),而不是算作「应用程序」,类型汇总和图表对不上。
@@ -32,7 +33,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). `0.1.0`–`0.23.
 - **Compare's "Other (small items)" row shows the right sizes**: its before/after sizes used to include unchanged folders next to it (e.g. "50 GB → 50 GB" for a few MB of small files); now they are only the small files themselves. / **「对比」里「其他(小文件)」一行的大小正确了**:以前它的前后大小把旁边没变化的文件夹也算了进去(几 MB 小文件显示成「50 GB → 50 GB」),现在只算小文件本身。
 - **Trashing a folder that contains the scanned folder empties the results**: for example, after scanning `~/Library/Caches/Homebrew` and trashing "App Caches" from Space Hogs, the deleted files stayed on screen and were saved to the cache. / **移走包含扫描目录的上级文件夹后,结果会清空**:例如扫描了 `~/Library/Caches/Homebrew` 后在「占用大户」里清理「应用缓存」,以前已删除的内容仍显示在界面上,还会被存进缓存。
 - **No more empty "0 files" rows in the extension list** after trashing a duplicate or hog that wasn't in the scan tree. / **移走不在扫描树里的重复文件或占用大户后,扩展名列表不再留下「0 个文件」的空行**。
-
+- **Launching at login stays out of the Dock**: DiskLens starts quietly in the menu bar at login, but the Dock icon came back as soon as any setting was saved (for example when the low-space notification was sent), while the window stayed hidden. / **开机启动后不再自己出现在 Dock 里**:开机时 DiskLens 只在菜单栏里安静启动,但以前只要保存了任何一项设置(比如发出空间不足通知时),Dock 图标就会重新出现,而窗口仍是隐藏的。
+- **Space Hogs in the Collector show their current size**: after you cleaned part of a hog that was already in the Collector, its chip and the Collector total kept the old size; they now update when the hogs are re-measured. / **收集器里的占用大户显示最新大小**:已放进收集器的占用大户被清理掉一部分后,以前标签和收集器合计仍是旧大小;现在重新统计后会同步更新。
+- **"Add all safe items to Collector" adds them in one step** instead of rebuilding the Collector once per item. / **「全部可清理加入收集器」一次完成**,不再每加一项就重建一次收集器。
 ## [1.2] - 2026-11-14
 
 ### Added / 新增

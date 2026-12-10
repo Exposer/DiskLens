@@ -65,7 +65,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let menuBarOnly = menuBarOn && d.bool(forKey: "menuBarOnly")
         // 最小化到 Dock 的窗口也算“有窗口”,否则 Dock 图标消失后就没法还原它了
         let windowUp = (mainWindow?.isVisible == true && !isQuiet) || mainWindow?.isMiniaturized == true
-        let want: NSApplication.ActivationPolicy = (menuBarOnly && !windowUp) ? .accessory : .regular
+        // 开机安静启动、窗口还没被打开过:一直保持没有 Dock 图标(showMainWindow 会恢复)。
+        // 以前这里只看「仅在菜单栏显示」:任何一次偏好写入(空间不足通知记下的时间、窗口位置自动保存……)
+        // 都会触发这里,把 Dock 图标又变了回来,而窗口仍然是隐藏的
+        // 菜单栏图标被关掉时不行:那样就没有任何入口了
+        let quietLaunch = menuBarOn && (hideOnLaunch || isQuiet)
+        let want: NSApplication.ActivationPolicy = ((menuBarOnly || quietLaunch) && !windowUp) ? .accessory : .regular
         if NSApp.activationPolicy() != want {
             NSApp.setActivationPolicy(want)
         }

@@ -333,6 +333,22 @@ final class DiskLensTests: XCTestCase {
         XCTAssertEqual(Set(vm.collected.map { $0.url.path }), ["/t/ab/y.bin", "/t/a2"])
     }
 
+    /// 重新统计占用大户后,收集器里那一项的大小跟着更新;清空了(不在结果里)的按 0 算
+    @MainActor func testCollectedHogFollowsRemeasuredSize() {
+        let vm = ViewModel()
+        guard let def = HogCatalog.all.first(where: { $0.id == "caches" }) else { return XCTFail("missing hog") }
+        let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(def.path)
+        let item = HogItem(def: def, url: url, size: 100 * mb)
+        vm.collect(vm.node(for: item))
+        XCTAssertEqual(vm.collectedSize, 100 * mb)
+
+        vm.syncCollectedHogSizes([HogItem(def: def, url: url, size: 40 * mb)])
+        XCTAssertEqual(vm.collectedSize, 40 * mb)
+
+        vm.syncCollectedHogSizes([])
+        XCTAssertEqual(vm.collectedSize, 0)
+    }
+
     /// 每组始终留一份:保留的那份先从收集器里拿出来,其余批量收集
     @MainActor func testKeepOnlyAlwaysLeavesOneCopy() {
         let vm = ViewModel()

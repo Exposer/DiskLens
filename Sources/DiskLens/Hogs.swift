@@ -237,12 +237,32 @@ extension ViewModel {
     private func finishHogsRefresh(_ items: [HogItem]) {
         hogs = items
         hogsLoading = false
+        syncCollectedHogSizes(items)
         if hogsQueued {
             let next = hogsQueuedURLs
             hogsQueued = false
             hogsQueuedURLs = []
             refreshHogs(affecting: next)
         }
+    }
+
+    /// 收集器里的占用大户是加入时拍下的独立节点,大小不会自己变。重新统计之后(比如清理了其中的一部分)
+    /// 把新大小同步过去,否则收集器的标签和合计还显示旧数字
+    func syncCollectedHogSizes(_ items: [HogItem]) {
+        guard !collected.isEmpty else { return }
+        // 统计结果只保留大于 0 的项:清空了(或已不存在)的占用大户不在 items 里,按 0 处理
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        var sizes: [String: Int64] = [:]
+        for d in HogCatalog.all { sizes[home.appendingPathComponent(d.path).standardizedFileURL.path] = 0 }
+        for it in items { sizes[it.url.standardizedFileURL.path] = it.size }
+        var changed = false
+        for n in collected where n.parent == nil && n.isDir {
+            if let s = sizes[collectedPath(for: n)], s != n.size {
+                n.size = s
+                changed = true
+            }
+        }
+        if changed { objectWillChange.send() }
     }
 
     /// 把一个占用大户包装成节点,以便放进收集器 / 在 Finder 中显示
@@ -308,7 +328,7 @@ struct HogListView: View {
             }
             HStack {
                 Button {
-                    for it in safeItems { vm.collect(vm.node(for: it)) }
+                    vm.collect(contentsOf: safeItems.map { vm.node(for: $0) })
                 } label: {
                     Label(tr("全部「可清理」加入收集器", "Add all “safe” items to Collector"),
                           systemImage: "tray.and.arrow.down")
