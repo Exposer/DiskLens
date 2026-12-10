@@ -364,4 +364,89 @@ final class DiskLensTests: XCTestCase {
         vm2.keepOnly(files[0], in: g)
         XCTAssertEqual(vm2.collected.map { $0.url.path }, ["/t/1"])
     }
+
+    // MARK: 移进废纸篓的安全校验
+
+    /// “小文件”聚合节点的 URL 就是它所在的文件夹:绝不能单独删,否则整个父目录都会被移走
+    @MainActor func testAggregateNodeIsRefusedForTrash() {
+        let vm = ViewModel()
+        let agg = Node(name: "小文件 / Small items", isDir: false, size: 3 * mb)
+        agg.isAggregate = true
+        let root = dir("root", [file("big.mov", 40), agg], rootPath: "/tmp/dl-test")
+        vm.root = root
+        XCTAssertTrue(vm.isInCurrentTree(agg), "聚合节点确实在树里,但仍必须拒绝")
+        XCTAssertNotNil(vm.trashRefusalReason(for: agg))
+    }
+
+    /// 被摘除的节点(即使 parent 链还在)不能再删:原路径上重建的同名文件和它无关
+    @MainActor func testDetachedNodeIsRefusedForTrash() {
+        let vm = ViewModel()
+        let child = file("f.bin", 10)
+        let root = dir("root", [dir("a", [child])], rootPath: "/tmp/dl-test")
+        vm.root = root
+        XCTAssertNil(vm.trashRefusalReason(for: child))
+
+        // 模拟 detach() 的两步:从上级 children 里摘除并标记(真实 detach 是 private)
+        child.isDetached = true
+        child.parent?.children.removeAll { $0 === child }
+        XCTAssertFalse(vm.isInCurrentTree(child))
+        XCTAssertNotNil(vm.trashRefusalReason(for: child))
+    }
+
+    /// 被摘除节点的子孙也不能删:祖先链会经过一个已不在树里的节点
+    @MainActor func testDescendantOfDetachedNodeIsRefusedForTrash() {
+        let vm = ViewModel()
+        let grandchild = file("g.bin", 5)
+        let child = dir("a", [grandchild])
+        let root = dir("root", [child], rootPath: "/tmp/dl-test")
+        vm.root = root
+        child.isDetached = true
+        child.parent?.children.removeAll { $0 === child }
+        XCTAssertFalse(vm.isInCurrentTree(grandchild))
+        XCTAssertNotNil(vm.trashRefusalReason(for: grandchild))
+    }
+
+    /// 旧扫描树的节点不能删:parent 链指着旧根,到不了当前的根
+    @MainActor func testStaleNodeFromOldScanIsRefusedForTrash() {
+        let vm = ViewModel()
+        let oldFile = file("f.bin", 10)
+        let oldRoot = dir("root", [oldFile], rootPath: "/tmp/dl-test")
+        let newRoot = dir("root", [file("g.bin", 5)], rootPath: "/tmp/dl-test")
+        XCTAssertNotIdentical(oldRoot, newRoot)
+        vm.root = newRoot
+        XCTAssertFalse(vm.isInCurrentTree(oldFile))
+        XCTAssertNotNil(vm.trashRefusalReason(for: oldFile))
+    }
+
+    /// 还在当前树里的节点、以及独立节点(占用大户、重复文件)不受影响
+    @MainActor func testLiveTreeNodeAndIndependentNodeAreAllowedForTrash() {
+        let vm = ViewModel()
+        let child = file("f.bin", 10)
+        let root = dir("root", [child], rootPath: "/tmp/dl-test")
+        vm.root = root
+        XCTAssertTrue(vm.isInCurrentTree(child))
+        XCTAssertNil(vm.trashRefusalReason(for: child))
+        XCTAssertTrue(vm.isInCurrentTree(root))
+        XCTAssertNil(vm.trashRefusalReason(for: root))
+
+        let hog = Node(url: URL(fileURLWithPath: "/tmp/dl-test/caches"), name: "Caches", isDir: true, size: mb)
+        XCTAssertNil(vm.trashRefusalReason(for: hog))
+    }
+
+    /// 并行扫描的并发任务上限必须远小于进程默认的 256 个 FD,又要够多才能跑满多核
+    func testMaxConcurrentScanTasksStaysWithinSafeRange() {
+        XCTAssertGreaterThanOrEqual(DiskScanner.maxConcurrentScanTasks, 4)
+        XCTAssertLessThanOrEqual(DiskScanner.maxConcurrentScanTasks, 64)
+    }
+
+    /// Docker 的推荐命令不能是裸的 `docker system prune -a`,而且必须带上 -a 的警告
+    func testDockerHogCommandIsNotBarePruneAll() {
+        guard let def = HogCatalog.all.first(where: { $0.id == "docker" }) else { return XCTFail("missing docker hog") }
+        XCTAssertEqual(def.command, "docker system prune")
+        XCTAssertFalse(def.command?.contains("-a") ?? false)
+        let item = HogItem(def: def, url: URL(fileURLWithPath: "/tmp/docker"), size: mb)
+        let warn = item.commandWarning
+        XCTAssertNotNil(warn)
+        XCTAssertTrue(warn?.contains("-a") ?? false)
+    }
 }

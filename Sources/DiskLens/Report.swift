@@ -196,7 +196,8 @@ enum ReportBuilder {
             md.append(row([tr("项目", "Item"), tr("大小", "Size"), tr("建议", "Advice"), tr("清理命令", "Command")]))
             md.append("|---|---:|---|---|")
             for h in vm.hogs {
-                let cmd = h.def.command.map { "`\($0)`" } ?? "-"
+                var cmd = h.def.command.map { "`\($0)`" } ?? "-"
+                if let warn = h.commandWarning { cmd += " — " + esc(warn) }
                 md.append("| \(esc(h.title)) | \(formatSize(h.size)) | \(h.def.level.title) | \(cmd) |")
             }
             md.append("")

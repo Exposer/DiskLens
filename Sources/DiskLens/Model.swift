@@ -25,6 +25,10 @@ final class Node: Identifiable, @unchecked Sendable {
     let name: String
     let isDir: Bool
     var isAggregate = false          // “小文件”合并节点
+    /// 已从扫描树摘除(被移进废纸篓、或它所在的上级被移走):parent 链故意保留,
+    /// 供 recoverCurrent 沿链退回最近的还在树里的上级;但这个节点本身已失效,
+    /// 不能再拿去收集或删除——原路径上重建的同名文件和它无关。
+    var isDetached = false
     var size: Int64
     var children: [Node] = []
     weak var parent: Node?
@@ -220,6 +224,15 @@ final class DiskScanner: @unchecked Sendable {
         if deniedSamples.count < 5 { deniedSamples.append(path) }
         lock.unlock()
     }
+    /// 列目录时遇到的非权限错误(getattrlistbulk 返回 EIO 等、或记录本身损坏):
+    /// 只记第一次,扫描结束由 ViewModel 告诉用户“结果可能不完整”,而不是静默少算。
+    /// list() 会在多个扫描线程上并发调用,所以写它也要加锁。
+    private(set) var listError: String?
+    private func noteListError(_ message: String) {
+        lock.lock()
+        if listError == nil { listError = message }
+        lock.unlock()
+    }
     private func add(_ n: Int64) { lock.lock(); bytes += n; lock.unlock() }
 
     func scan(_ url: URL) -> Node {
@@ -237,7 +250,9 @@ final class DiskScanner: @unchecked Sendable {
             if e.isDir {
                 group.enter()
                 DispatchQueue.global(qos: .userInitiated).async {
+                    self.scanSemaphore.wait()
                     self.buildAsync(e.url, inApp: rootInApp, depth: 1) { n in
+                        self.scanSemaphore.signal()
                         results.set(i, n)
                         group.leave()
                     }
@@ -283,6 +298,15 @@ final class DiskScanner: @unchecked Sendable {
     /// 12 个核平均只用了不到 1 个;再往深处分叉就只是调度开销,所以设个上限,更深的在当前线程里顺序扫。
     /// 注意不能用嵌套的 concurrentPerform:GCD 会把内层压成单线程,实测完全没有加速。
     private static let parallelDepth = 6
+
+    /// 并行扫描的并发任务上限。只限深度不限广度时,~/Library 等目录在 2–3 层就有上千个子目录,
+    /// 每个任务在 list() 里都要 open() 一个目录,并发 FD 数会触及 EMFILE,open 失败又静默返回空,
+    /// 结果就是悄悄少算。32 个任务已能跑满多核,单个任务同时只持有一个 FD,32 远小于进程默认的 256 个 FD 上限。
+    /// 信号量在子任务内部(开始时)获取、完成时释放,而不是由父任务在派发前获取:
+    /// 父任务派发子任务后就返回了,它自己不占线程;如果父任务先占一个名额再等下一个名额,
+    /// 所有名额都可能被正在等名额的父任务占满,谁也派发不出子任务,就死锁了。
+    static let maxConcurrentScanTasks = 32
+    private let scanSemaphore = DispatchSemaphore(value: maxConcurrentScanTasks)
 
     /// 顶层异步任务的结果槽:锁封装在引用类型里,避免并发闭包直接捕获并修改局部数组。
     private final class ResultSlots: @unchecked Sendable {
@@ -402,7 +426,11 @@ final class DiskScanner: @unchecked Sendable {
         let pending = Pending(lv.dirs.count)
         for (i, e) in lv.dirs.enumerated() {
             DispatchQueue.global(qos: .userInitiated).async {
+                self.scanSemaphore.wait()
                 self.buildAsync(e.url, inApp: lv.inApp, depth: depth + 1) { child in
+                    // buildAsync 保证恰好调一次 done(取消、空目录、顺序分支、最后一个子任务都会调),
+                    // 所以这里恰好释放一次名额。
+                    self.scanSemaphore.signal()
                     pending.lock.lock()
                     pending.subs[i] = child
                     pending.remaining -= 1
@@ -451,16 +479,30 @@ final class DiskScanner: @unchecked Sendable {
             // vnode 类型(sys/vnode.h 没有导出到用户态)
             let vDir: UInt32 = 2, vLnk: UInt32 = 5
 
+            // 一条记录最短也要装下:长度 + 属性集 + 名字引用 + 设备号 + 类型 + 修改时间 + 文件号 + 链接数 + 占用大小。
+            // 记录头里的 recLen 是文件系统给的,不能直接信任:损坏的记录可能为 0(指针不前进会死循环)
+            // 或大到越出缓冲区(会越界读),都必须先校验再解析。
+            let minRecLen = 4 + MemoryLayout<attribute_set_t>.size + MemoryLayout<attrreference_t>.size
+                + 4 + 4 + MemoryLayout<timespec>.size + 8 + 4 + 8
+            let bufEnd = buf + bufSize
+            var corrupt = false
+
             while true {
                 let n = getattrlistbulk(fd, &al, buf, bufSize, UInt64(FSOPT_PACK_INVAL_ATTRS))
                 if n < 0 {
-                    if out.isEmpty && (errno == ENOTSUP || errno == EINVAL) { return listFallback(url) }
+                    let err = errno
+                    if out.isEmpty && (err == ENOTSUP || err == EINVAL) { return listFallback(url) }
+                    // EIO 等错误以前直接 break,已读到的部分会被当成完整结果:记下来,让界面提示“结果可能不完整”
+                    noteListError("getattrlistbulk failed in \(dirPath): \(String(cString: strerror(err)))")
                     break
                 }
                 if n == 0 { break }
                 var rec = buf
-                for _ in 0..<Int(n) {
+                recordLoop: for _ in 0..<Int(n) {
+                    guard rec + 4 <= bufEnd else { corrupt = true; break recordLoop }
                     let recLen = Int(rec.loadUnaligned(as: UInt32.self))
+                    guard recLen >= minRecLen, rec + recLen <= bufEnd else { corrupt = true; break recordLoop }
+                    let recEnd = rec + recLen
                     var q = rec + 4
                     let returned = q.loadUnaligned(as: attribute_set_t.self)
                     q += MemoryLayout<attribute_set_t>.size
@@ -468,7 +510,20 @@ final class DiskScanner: @unchecked Sendable {
 
                     guard returned.commonattr & attrgroup_t(ATTR_CMN_NAME) != 0 else { continue }
                     let ref = q.loadUnaligned(as: attrreference_t.self)
-                    let name = String(cString: (q + Int(ref.attr_dataoffset)).assumingMemoryBound(to: CChar.self))
+                    // 名字偏移是相对这个引用字段本身的:必须落在记录内,而且在记录结束前要有 NUL 结尾,
+                    // 否则 String(cString:) 会一直读到缓冲区外面。
+                    let nameOffset = Int(ref.attr_dataoffset)
+                    guard nameOffset >= 0, nameOffset < recLen else { corrupt = true; break recordLoop }
+                    let namePtr = q + nameOffset
+                    guard namePtr >= rec, namePtr < recEnd else { corrupt = true; break recordLoop }
+                    var p = namePtr
+                    var foundNul = false
+                    while p < recEnd {
+                        if p.load(as: CChar.self) == 0 { foundNul = true; break }
+                        p += 1
+                    }
+                    guard foundNul else { corrupt = true; break recordLoop }
+                    let name = String(cString: namePtr.assumingMemoryBound(to: CChar.self))
                     q += MemoryLayout<attrreference_t>.size
 
                     // 用了 FSOPT_PACK_INVAL_ATTRS:请求的每个属性都会占位(文件系统不支持的填默认值),
@@ -515,6 +570,10 @@ final class DiskScanner: @unchecked Sendable {
                     // 硬链接(同一个 inode 的多个名字)只算第一次,否则 pnpm store、Homebrew 等会被重复统计
                     if !isDir, linkCount > 1, fileID != 0, !countsLink(dev: dev, id: fileID) { size = 0 }
                     out.append(Entry(parent: url, name: name, isDir: isDir, size: size, mod: mod))
+                }
+                if corrupt {
+                    noteListError("corrupt directory record in \(dirPath); listing stopped here")
+                    break
                 }
             }
             return out
@@ -862,6 +921,11 @@ final class ViewModel: ObservableObject {
         cacheInSync = false      // 新结果还没写进缓存
         unreadableCount = unreadable.count
         unreadableSamples = unreadable.samples
+        // 列目录时出了非权限错误(getattrlistbulk 失败、记录损坏):结果可能不完整,别让用户以为总数就是全部
+        if let e = candidate.listError {
+            errorMessage = tr("扫描时读取目录出错,结果可能不完整:\(e)",
+                              "Error reading a directory during the scan; results may be incomplete: \(e)")
+        }
         scanDelta = previous.map { ScanDelta(prevDate: $0.date, prevSize: $0.size, newSize: result.size) }
         scanning = false
         return cacheGeneration
@@ -1038,14 +1102,50 @@ final class ViewModel: ObservableObject {
 
     func trash(_ n: Node) { trashItems([n]) }
 
+    /// 这个节点是不是当前扫描树里的有效节点。
+    /// 独立节点(占用大户、重复文件等:没有上级、只有完整 URL)不在树里,但路径就是它自己,
+    /// 可以按老办法处理;树里的节点必须沿 parent 链一路回到当前的根,每一步都确实挂在上级下面。
+    /// 只查 isOrphan 不够:被 detach() 摘除的节点 parent 链还在,旧扫描树的节点也还指着旧根,
+    /// 它们的 URL 看起来有效,但原路径上重建的同名文件和它们无关,绝不能删。
+    func isInCurrentTree(_ n: Node) -> Bool {
+        if n.isDetached { return false }
+        if n === root { return true }
+        // 没有扫描树时,独立节点仍可按自己的路径处理;树里的节点此时已无从验证,算失效
+        guard let root else { return n.parent == nil }
+        if n.parent == nil { return true }
+        var x: Node? = n
+        while let y = x {
+            if y.isDetached { return false }
+            if y === root { return true }
+            guard let p = y.parent else { return false }
+            if !p.children.contains(where: { $0 === y }) { return false }
+            x = p
+        }
+        return false
+    }
+
+    /// 不能移进废纸篓的原因,没有则返回 nil。trashItems 和单元测试共用。
+    func trashRefusalReason(for n: Node) -> String? {
+        // “小文件”聚合节点的 URL 就是它所在的文件夹:删它等于删整个父目录,绝不能单独删
+        if n.isAggregate {
+            return tr("这是小文件的汇总,不是一个真实项目,不能单独删除,请删除它所在的文件夹",
+                      "This is a roll-up of small files, not a real item; delete its folder instead")
+        }
+        if n.isOrphan || !isInCurrentTree(n) {
+            return tr("找不到这个项目的位置,请重新扫描",
+                      "its location is no longer known; please rescan")
+        }
+        return nil
+    }
+
     func trashItems(_ nodes: [Node]) {
         var failures: [String] = []
         var trashed: [URL] = []      // 这次真正移走的路径:之后只重新统计和它们有关的占用大户
         var trashedPaths = Set<String>()   // 同上,标准化后的路径:收集器里的项目据此一次性移除
         for n in nodes {
-            // 路径已经无从得知的节点(见 Node.isOrphan)绝不能拿去删
-            if n.isOrphan {
-                failures.append("\(n.name): " + tr("找不到这个项目的位置,请重新扫描", "its location is no longer known; please rescan"))
+            // 聚合节点、路径已无从得知、或已不在当前扫描树里的节点(见 trashRefusalReason)绝不能拿去删
+            if let reason = trashRefusalReason(for: n) {
+                failures.append("\(n.name): " + reason)
                 collected.removeAll { $0 === n }
                 continue
             }
@@ -1187,6 +1287,10 @@ final class ViewModel: ObservableObject {
     // MARK: 从扫描树里摘除节点
 
     private func detach(_ n: Node) {
+        // 摘除即失效:parent 链保留(供 recoverCurrent 沿链退回),但 isDetached 标记
+        // 加上 trashItems 里的树内校验,之后再拿这个节点去删会被拒绝,不会动到
+        // 原路径上重建的同名文件。
+        n.isDetached = true
         let s = n.size
         let t = n.categoryTotals(inApp: n.parent?.isInsideApp ?? false)
         subtractExactExts(of: n)
@@ -1205,6 +1309,9 @@ final class ViewModel: ObservableObject {
     /// 扫描根目录(或它的上级)被移进了废纸篓:清空整棵树,只留下一个大小为 0 的根
     /// 子节点的 parent 不清掉:recoverCurrent 要沿着它走到根,发现根已经不包含它们,才会退回到根
     private func emptyTree(_ r: Node) {
+        // 直接子节点标记为已摘除;更深的节点由 trashItems 的树内校验拦住
+        // (它们的祖先链会经过一个已不在根的 children 里的节点)。
+        for c in r.children { c.isDetached = true }
         r.children = []
         r.size = 0
         r.cats = [Int64](repeating: 0, count: Category.count)
@@ -1252,7 +1359,10 @@ final class ViewModel: ObservableObject {
         // 小文件节点(如果有)跟着变小;没有的话只扣上级大小
         if let agg = cur.children.first(where: { $0.isAggregate }) {
             agg.size -= s
-            if agg.size <= 0 { cur.children.removeAll { $0 === agg } }
+            if agg.size <= 0 {
+                agg.isDetached = true
+                cur.children.removeAll { $0 === agg }
+            }
             cur.children.sort { $0.size > $1.size }
         }
         var t = [Int64](repeating: 0, count: Category.count)

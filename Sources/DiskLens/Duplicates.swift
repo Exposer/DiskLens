@@ -93,7 +93,13 @@ enum DupFinder {
                 guard let obj = en.nextObject() else { finished = true; return }
                 if job.isCancelled { finished = true; return }
                 guard let u = obj as? URL, let v = try? u.resourceValues(forKeys: keySet) else { return }
-                if v.isSymbolicLink == true { return }
+                if v.isSymbolicLink == true {
+                    // 只 return 不够:枚举器下一次还会深入链接目标,可能越出查找范围、进入其它卷,
+                    // 循环链接还有遍历失控的风险。skipDescendants 对文件链接没有副作用,
+                    // 对目录链接则阻止深入(和下面目录排除分支、扫描器一致)。
+                    en.skipDescendants()
+                    return
+                }
                 if v.isDirectory == true {
                     let p = u.standardizedFileURL.path
                     if skipNames.contains(u.lastPathComponent) || p == libraryPath || systemRoots.contains(p)

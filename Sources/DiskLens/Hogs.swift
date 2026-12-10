@@ -42,6 +42,8 @@ struct HogDef: Sendable {
     let level: HogLevel
     var collectable = true        // false = 不能直接放进收集器,请用命令或在对应 App 里处理
     var command: String? = nil    // 推荐的清理命令
+    var commandWarningZh: String? = nil  // 复制 / 展示命令时必须一起显示的警告(比如别给命令加更危险的选项)
+    var commandWarningEn: String? = nil
 }
 
 struct HogItem: Identifiable, Sendable {
@@ -51,6 +53,11 @@ struct HogItem: Identifiable, Sendable {
     var id: String { def.id }
     var title: String { tr(def.zh, def.en) }
     var desc: String { tr(def.descZh, def.descEn) }
+    /// 复制 / 展示清理命令时必须一起显示的警告,没有则为 nil
+    var commandWarning: String? {
+        guard let zh = def.commandWarningZh, let en = def.commandWarningEn else { return nil }
+        return tr(zh, en)
+    }
 }
 
 enum HogCatalog {
@@ -119,7 +126,9 @@ enum HogCatalog {
                zh: "Docker 数据", en: "Docker Data",
                descZh: "镜像、容器和数据卷都在这里的一个磁盘映像里。请用 docker 命令清理,不要直接删文件夹。",
                descEn: "Images, containers and volumes live in a disk image here. Clean with the docker command, not by deleting the folder.",
-               level: .caution, collectable: false, command: "docker system prune -a"),
+               level: .caution, collectable: false, command: "docker system prune",
+               commandWarningZh: "注意:不要加 -a。-a 会删除所有未使用的镜像(不只是悬空的),还有未使用的容器、网络和构建缓存。",
+               commandWarningEn: "Do not add -a: it deletes ALL unused images (not just dangling ones), plus unused containers, networks and build cache."),
         HogDef(id: "caches", path: "Library/Caches",
                zh: "应用缓存 (~/Library/Caches)", en: "App Caches (~/Library/Caches)",
                descZh: "各应用的缓存,应用会按需重建。包含上面 Homebrew、Yarn、pip 等条目,统计会重叠。",
@@ -386,6 +395,12 @@ struct HogListView: View {
                         .buttonStyle(.borderless)
                         .help(tr("复制命令", "Copy command"))
                     }
+                }
+                if let warn = item.commandWarning {
+                    Text(warn)
+                        .font(.caption)
+                        .foregroundStyle(appWarn)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             Spacer(minLength: 4)
