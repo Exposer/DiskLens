@@ -418,6 +418,19 @@ final class DiskLensTests: XCTestCase {
         XCTAssertNotNil(vm.trashRefusalReason(for: oldFile))
     }
 
+    /// 旧扫描树的根没有 parent,换根前必须标记失效,否则会被当成独立节点放行
+    @MainActor func testRetiredOldRootIsRefusedForTrash() {
+        let vm = ViewModel()
+        let oldRoot = dir("root", [file("f.bin", 10)], rootPath: "/tmp/dl-test")
+        vm.root = oldRoot
+        vm.retireRoot()
+        vm.root = dir("root", [file("g.bin", 5)], rootPath: "/tmp/dl-test")
+        XCTAssertFalse(vm.isInCurrentTree(oldRoot))
+        XCTAssertNotNil(vm.trashRefusalReason(for: oldRoot))
+        vm.root = nil
+        XCTAssertFalse(vm.isInCurrentTree(oldRoot), "没有扫描树时旧根也不能放行")
+    }
+
     /// 还在当前树里的节点、以及独立节点(占用大户、重复文件)不受影响
     @MainActor func testLiveTreeNodeAndIndependentNodeAreAllowedForTrash() {
         let vm = ViewModel()

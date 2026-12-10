@@ -464,7 +464,7 @@ final class DiskScanner: @unchecked Sendable {
                 if err == EPERM || err == EACCES { noteDenied(dirPath) }
                 else if err != ENOENT && err != ENOTDIR {
                     // EMFILE / ENFILE 等:以前静默当成空目录,会悄悄少算
-                    noteListError("open failed in \(dirPath): \(String(cString: strerror(err)))")
+                    noteListError("open(\(dirPath)): \(String(cString: strerror(err)))")
                 }
                 return []
             }
@@ -503,7 +503,7 @@ final class DiskScanner: @unchecked Sendable {
                     let err = errno
                     if out.isEmpty && (err == ENOTSUP || err == EINVAL) { return listFallback(url) }
                     // EIO 等错误以前直接 break,已读到的部分会被当成完整结果:记下来,让界面提示“结果可能不完整”
-                    noteListError("getattrlistbulk failed in \(dirPath): \(String(cString: strerror(err)))")
+                    noteListError("getattrlistbulk(\(dirPath)): \(String(cString: strerror(err)))")
                     break
                 }
                 if n == 0 { break }
@@ -582,7 +582,7 @@ final class DiskScanner: @unchecked Sendable {
                     out.append(Entry(parent: url, name: name, isDir: isDir, size: size, mod: mod))
                 }
                 if corrupt {
-                    noteListError("corrupt directory record in \(dirPath); listing stopped here")
+                    noteListError("\(dirPath): corrupt record (EBADMSG)")
                     break
                 }
             }
@@ -864,7 +864,7 @@ final class ViewModel: ObservableObject {
         let s = DiskScanner()
         scanner = s
         target = url
-        root = nil; current = nil; hovered = nil
+        retireRoot(); root = nil; current = nil; hovered = nil
         // 旧扫描树马上要被换掉:所有还拿着旧节点的地方都清掉
         dragging = nil; dragNode = nil; dragPoint = nil; pendingTrash = nil
         collected = []; scanningPath = ""; selectedCategory = nil; selectedExt = nil
@@ -921,6 +921,7 @@ final class ViewModel: ObservableObject {
                             previous: (date: Date, size: Int64)?) -> Int? {
         guard scanner === candidate else { return nil }
         timer?.invalidate()
+        retireRoot()
         root = result
         current = result
         scanDate = date
@@ -1021,6 +1022,7 @@ final class ViewModel: ObservableObject {
         topFiles = []; bigFiles = []; extStats = []; extHighlight = [:]
         scanner = nil          // 连同它保存的扩展名总表一起释放
         current = nil          // 触发 rebuild():环形图分段清空
+        retireRoot()
         root = nil
         memoryReleased = true
         malloc_zone_pressure_relief(nil, 0)   // 让系统马上收回释放掉的内存页
@@ -1117,6 +1119,10 @@ final class ViewModel: ObservableObject {
     /// 可以按老办法处理;树里的节点必须沿 parent 链一路回到当前的根,每一步都确实挂在上级下面。
     /// 只查 isOrphan 不够:被 detach() 摘除的节点 parent 链还在,旧扫描树的节点也还指着旧根,
     /// 它们的 URL 看起来有效,但原路径上重建的同名文件和它们无关,绝不能删。
+    /// 旧扫描树的根被换掉或释放前先标记失效:根节点没有 parent,否则会被 isInCurrentTree 当成“独立节点”放行,
+    /// 重新扫描同一个文件夹后,收集器里残留的旧根就能按路径把重建的文件夹移进废纸篓。
+    func retireRoot() { root?.isDetached = true }
+
     func isInCurrentTree(_ n: Node) -> Bool {
         if n.isDetached { return false }
         if n === root { return true }

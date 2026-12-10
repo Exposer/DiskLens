@@ -8,6 +8,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). `0.1.0`–`0.23.
 
 ## [Unreleased]
 
+### Fixed / 修复
+- **A collected old scan root can no longer trash a rebuilt folder**: after rescanning the same folder, the previous scan's root left in the Collector was still treated as valid and could move the new folder at that path to the Trash. Old roots are now invalidated when a scan is replaced or memory is released. / **收集器里残留的旧扫描根不再能删掉重建的文件夹**:重新扫描同一个文件夹后,收集器里留着的上一次扫描的根仍被当成有效项目,可能把该路径上新建的文件夹移进废纸篓。现在换掉扫描结果或释放内存时,旧根会被标记失效。
+- **The "results may be incomplete" warning no longer has an English-only clause**: the technical detail now shows only the path and system error, so it reads the same in both languages. / **「结果可能不完整」的提示不再夹着一段纯英文**:技术细节现在只显示路径和系统错误信息,中英文界面一致。
+
 ## [1.3] - 2026-12-09
 
 ### Added / 新增
