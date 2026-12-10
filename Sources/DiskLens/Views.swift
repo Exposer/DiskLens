@@ -14,6 +14,8 @@ struct ContentView: View {
     @ObservedObject var monitor: DiskMonitor
     /// 切换语言 / 配色后通知上层重建界面
     let onPrefsChange: () -> Void
+    /// 已挂载的磁盘(外接硬盘、网络卷),工具栏的「磁盘」菜单用
+    @StateObject private var volumeStore = VolumeStore()
 
     private var overCollector: Bool {
         vm.dragPoint.map { vm.collectorFrame.contains($0) } ?? false
@@ -163,6 +165,7 @@ struct ContentView: View {
             toolButton(tr("个人文件夹", "Home Folder"), "house", iconOnly: iconOnlyScan) {
                 vm.scan(FileManager.default.homeDirectoryForCurrentUser)
             }
+            VolumesMenu(store: volumeStore, vm: vm, iconOnly: iconOnlyScan)
             Button {
                 vm.scan(vm.target)
             } label: {

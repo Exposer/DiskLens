@@ -10,7 +10,20 @@ enum BigSort: CaseIterable, Hashable {
     var title: String {
         switch self {
         case .size: return tr("按大小", "By size")
-        case .oldest: return tr("最久未修改在前", "Oldest first")
+        case .oldest: return tr("最久没动过在前", "Oldest first")
+        }
+    }
+}
+
+/// 时间筛选和排序依据哪个时间
+enum BigTimeBasis: CaseIterable, Hashable {
+    case modified      // 最后修改时间(来自扫描结果,瞬间)
+    case lastUsed      // 最近使用:打开时间(Spotlight 记录)和修改时间里较新的一个
+
+    var title: String {
+        switch self {
+        case .modified: return tr("按修改时间", "By modified date")
+        case .lastUsed: return tr("按最近使用", "By last used")
         }
     }
 }
@@ -18,6 +31,8 @@ enum BigSort: CaseIterable, Hashable {
 struct BigFile: Identifiable {
     let node: Node
     let category: Category
+    /// 筛选和排序用的时间:按修改时间时就是修改时间;按最近使用时是 max(修改时间, 最后打开时间)
+    var date: Date? = nil
     var id: ObjectIdentifier { node.id }
     var mod: Date? { node.mod }
 }
@@ -25,7 +40,7 @@ struct BigFile: Identifiable {
 /// 大文件排行榜的筛选条件。做成纯值 + 纯函数,不碰界面和磁盘,方便单元测试。
 struct BigFileQuery {
     var category: Category? = nil
-    /// 只保留这个时间之前修改的文件;没有修改时间的文件(旧数据)在筛选时排除
+    /// 只保留这个时间之前的文件(按 basis 取修改时间或最近使用时间);没有时间的文件在筛选时排除
     var modifiedBefore: Date? = nil
     /// 名称 / 路径搜索:按空白分成多个词,每个词都要出现(不分大小写、不分音标)
     var text = ""
@@ -33,6 +48,11 @@ struct BigFileQuery {
     var minSize: Int64 = 0
     var sort: BigSort = .size
     var limit = 100
+    var basis: BigTimeBasis = .modified
+    /// 路径 → 最后打开时间(`Date.distantPast` = Spotlight 没有记录)。只在 basis == .lastUsed 时用
+    var lastOpened: [String: Date] = [:]
+    /// 按最近使用时,只在最大的这么多个文件里找:每个文件都要问一次 Spotlight,整盘几万个文件问不过来
+    static let lastUsedCandidateCap = 5000
 
     /// 搜索词(已小写、去掉首尾空白);空 = 不按名称筛选
     var terms: [String] {
@@ -48,9 +68,16 @@ struct BigFileQuery {
         return terms.allSatisfy { hay.contains($0) }
     }
 
-    /// 在 `root` 的整棵子树里找出符合条件的文件,排好序并截到 limit 个。
-    /// 只会看到扫描结果里有的节点(≥2MB 的文件;更小的被合并成“小文件”,不在其中)。
-    func run(in root: Node) -> [BigFile] {
+    /// 一个文件用来筛选 / 排序的时间
+    func effectiveDate(of n: Node) -> Date? {
+        guard basis == .lastUsed else { return n.mod }
+        var opened = lastOpened[n.url.path]
+        if opened == .distantPast { opened = nil }       // Spotlight 没有记录
+        return [n.mod, opened].compactMap { $0 }.max()
+    }
+
+    /// 第一步:除时间以外的所有筛选。按最近使用时,只留最大的 lastUsedCandidateCap 个(见上)
+    func candidates(in root: Node) -> [BigFile] {
         let terms = self.terms
         var out: [BigFile] = []
         func walk(_ n: Node, inApp: Bool, relPath: String) {
@@ -62,27 +89,67 @@ struct BigFileQuery {
                     if c.size < minSize { continue }
                     let cat = Category.of(ext: c.ext, inApp: inApp)
                     if let category, category != cat { continue }
-                    if let modifiedBefore {
-                        guard let m = c.mod, m < modifiedBefore else { continue }
-                    }
                     if !Self.matches(terms: terms, relativePath: relPath, name: c.name) { continue }
                     out.append(BigFile(node: c, category: cat))
                 }
             }
         }
         walk(root, inApp: root.isInsideApp, relPath: "")
+        if basis == .lastUsed, out.count > Self.lastUsedCandidateCap {
+            out.sort { $0.node.size > $1.node.size }
+            out = Array(out.prefix(Self.lastUsedCandidateCap))
+        }
+        return out
+    }
 
+    /// 第二步:按时间筛选、排序,截到 limit 个
+    func finish(_ candidates: [BigFile]) -> [BigFile] {
+        var out: [BigFile] = []
+        out.reserveCapacity(candidates.count)
+        for c in candidates {
+            let d = effectiveDate(of: c.node)
+            if let modifiedBefore {
+                guard let d, d < modifiedBefore else { continue }
+            }
+            out.append(BigFile(node: c.node, category: c.category, date: d))
+        }
         switch sort {
         case .size:
             out.sort { $0.node.size > $1.node.size }
         case .oldest:
             out.sort {
-                let a = $0.mod ?? .distantFuture
-                let b = $1.mod ?? .distantFuture
+                let a = $0.date ?? .distantFuture
+                let b = $1.date ?? .distantFuture
                 return a == b ? $0.node.size > $1.node.size : a < b
             }
         }
         return Array(out.prefix(limit))
+    }
+
+    /// 在 `root` 的整棵子树里找出符合条件的文件,排好序并截到 limit 个。
+    /// 只会看到扫描结果里有的节点(≥2MB 的文件;更小的被合并成“小文件”,不在其中)。
+    func run(in root: Node) -> [BigFile] {
+        finish(candidates(in: root))
+    }
+}
+
+/// 文件最后一次被打开的时间:Spotlight 的 kMDItemLastUsedDate。没有记录(没被打开过、或这个卷没有索引)返回 nil
+enum LastOpened {
+    static func date(of path: String) -> Date? {
+        guard let item = MDItemCreateWithURL(kCFAllocatorDefault, URL(fileURLWithPath: path) as CFURL),
+              let v = MDItemCopyAttribute(item, kMDItemLastUsedDate) else { return nil }
+        return (v as AnyObject) as? Date
+    }
+
+    /// 并行查一批文件;每个路径都有结果,查不到的记成 distantPast(以后不再重复查)
+    static func fetch(_ paths: [String]) -> [String: Date] {
+        var out = [String: Date](minimumCapacity: paths.count)
+        let lock = NSLock()
+        DispatchQueue.concurrentPerform(iterations: paths.count) { i in
+            let d = date(of: paths[i]) ?? .distantPast
+            lock.lock(); out[paths[i]] = d; lock.unlock()
+        }
+        return out
     }
 }
 
@@ -95,9 +162,41 @@ extension ViewModel {
         let cutoff: Date? = bigMinAgeMonths > 0
             ? Calendar.current.date(byAdding: .month, value: -bigMinAgeMonths, to: Date())
             : nil
-        let q = BigFileQuery(category: bigFilter, modifiedBefore: cutoff, text: bigQuery,
-                             minSize: Int64(bigMinSizeMB) * 1_000_000, sort: bigSort, limit: bigLimit)
-        bigFiles = q.run(in: cur)
+        var q = BigFileQuery(category: bigFilter, modifiedBefore: cutoff, text: bigQuery,
+                             minSize: Int64(bigMinSizeMB) * 1_000_000, sort: bigSort, limit: bigLimit,
+                             basis: bigBasis)
+        guard bigBasis == .lastUsed else {
+            bigLoadingUsage = false
+            bigFiles = q.run(in: cur)
+            return
+        }
+        let cands = q.candidates(in: cur)
+        let missing = cands.map { $0.node.url.path }.filter { lastOpenedCache[$0] == nil }
+        q.lastOpened = lastOpenedCache
+        bigFiles = q.finish(cands)           // 先用已有的数据显示,没查到的暂时按修改时间
+        if missing.isEmpty {
+            bigLoadingUsage = false
+        } else {
+            fetchLastOpened(missing)
+        }
+    }
+
+    /// 在后台向 Spotlight 查这些文件的最后打开时间,查完再刷新一次
+    private func fetchLastOpened(_ paths: [String]) {
+        usageFetchToken += 1
+        let token = usageFetchToken
+        bigLoadingUsage = true
+        Task.detached(priority: .utility) { [weak self] in
+            let result = await runBlocking(qos: .utility) { LastOpened.fetch(paths) }
+            await self?.finishLastOpened(result, token: token)
+        }
+    }
+
+    private func finishLastOpened(_ result: [String: Date], token: Int) {
+        lastOpenedCache.merge(result) { _, new in new }      // 过期的一轮查到的结果也有用,照样留下
+        guard token == usageFetchToken else { return }
+        bigLoadingUsage = false
+        refreshBigFiles()
     }
 
     /// 有没有在按名称 / 大小 / 时间 / 类型筛选(决定空结果时显示哪句提示)
@@ -136,8 +235,11 @@ struct BigFileListView: View {
                         }
                     }
                 }
-                Text(tr("只统计 2MB 以上的文件;路径相对于当前文件夹;时间是文件的最后修改时间。",
-                        "Only files of 2 MB or more are ranked; paths are relative to the current folder; dates are last-modified times."))
+                Text(vm.bigBasis == .lastUsed
+                     ? tr("只统计 2MB 以上的文件;“最近使用”取打开时间(Spotlight 记录)和修改时间里较新的一个,没有索引的磁盘只能看修改时间;只在最大的 \(BigFileQuery.lastUsedCandidateCap) 个文件里找。",
+                          "Only files of 2 MB or more are ranked. “Last used” is the newer of the last-opened time (from Spotlight) and the modified time; volumes without an index only have the modified time. Only the largest \(BigFileQuery.lastUsedCandidateCap) files are checked.")
+                     : tr("只统计 2MB 以上的文件;路径相对于当前文件夹;时间是文件的最后修改时间。",
+                          "Only files of 2 MB or more are ranked; paths are relative to the current folder; dates are last-modified times."))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .padding(6)
@@ -173,15 +275,28 @@ struct BigFileListView: View {
                 .fixedSize()
 
                 Picker("", selection: $vm.bigMinAgeMonths) {
-                    Text(tr("不限修改时间", "Any modified date")).tag(0)
-                    Text(tr("超过 3 个月没修改", "Not modified in 3+ months")).tag(3)
-                    Text(tr("超过 6 个月没修改", "Not modified in 6+ months")).tag(6)
-                    Text(tr("超过 1 年没修改", "Not modified in 1+ year")).tag(12)
-                    Text(tr("超过 2 年没修改", "Not modified in 2+ years")).tag(24)
+                    let used = vm.bigBasis == .lastUsed
+                    Text(used ? tr("不限使用时间", "Any last-used date") : tr("不限修改时间", "Any modified date")).tag(0)
+                    Text(used ? tr("超过 3 个月没用过", "Not used in 3+ months") : tr("超过 3 个月没修改", "Not modified in 3+ months")).tag(3)
+                    Text(used ? tr("超过 6 个月没用过", "Not used in 6+ months") : tr("超过 6 个月没修改", "Not modified in 6+ months")).tag(6)
+                    Text(used ? tr("超过 1 年没用过", "Not used in 1+ year") : tr("超过 1 年没修改", "Not modified in 1+ year")).tag(12)
+                    Text(used ? tr("超过 2 年没用过", "Not used in 2+ years") : tr("超过 2 年没修改", "Not modified in 2+ years")).tag(24)
                 }
                 .pickerStyle(.menu)
                 .labelsHidden()
                 .fixedSize()
+            }
+            HStack(spacing: 8) {
+                Picker("", selection: $vm.bigBasis) {
+                    ForEach(BigTimeBasis.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.menu)
+                .labelsHidden()
+                .fixedSize()
+                .help(tr("“最近使用”会向 Spotlight 查文件最后一次被打开的时间", "“Last used” asks Spotlight when each file was last opened"))
+
+                if vm.bigLoadingUsage { ProgressView().controlSize(.small) }
+                Spacer()
             }
             HStack(spacing: 8) {
                 Picker("", selection: $vm.bigMinSizeMB) {
@@ -255,12 +370,14 @@ struct BigFileListView: View {
                         .lineLimit(1)
                         .truncationMode(.head)
                         .foregroundStyle(.secondary)
-                    if let m = bf.mod {
+                    if let m = bf.date ?? bf.mod {
                         Text("·").foregroundStyle(.secondary)
                         Text(relativeDate(m))
                             .lineLimit(1)
                             .foregroundStyle(ageColor(m))
-                            .help(tr("最后修改于 \(formatDate(m))", "Last modified \(formatDate(m))"))
+                            .help(vm.bigBasis == .lastUsed
+                                  ? tr("最近使用于 \(formatDate(m))", "Last used \(formatDate(m))")
+                                  : tr("最后修改于 \(formatDate(m))", "Last modified \(formatDate(m))"))
                     }
                 }
                 .font(.caption2)

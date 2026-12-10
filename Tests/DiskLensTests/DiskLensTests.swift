@@ -582,6 +582,63 @@ final class DiskLensTests: XCTestCase {
         XCTAssertTrue(ScanSchedule.daily.isDue(last: now.addingTimeInterval(3600), now: now), "上次时间在未来也算到期")
     }
 
+    // MARK: 最近使用 / 磁盘列表
+
+    @MainActor func testLastUsedBasisUsesNewerOfModifiedAndOpened() {
+        let now = Date(timeIntervalSince1970: 1_000 * 86400)
+        let old = file("old.bin", 10)      // 修改于 2 年前,但昨天刚打开过
+        old.mod = now.addingTimeInterval(-730 * 86400)
+        let stale = file("stale.bin", 20)  // 修改于 2 年前,Spotlight 没有记录
+        stale.mod = now.addingTimeInterval(-730 * 86400)
+        let fresh = file("fresh.bin", 5)   // 刚修改过
+        fresh.mod = now.addingTimeInterval(-86400)
+        let root = dir("root", [old, stale, fresh], rootPath: "/tmp/dl-used")
+
+        var q = BigFileQuery(modifiedBefore: now.addingTimeInterval(-180 * 86400), basis: .lastUsed)
+        q.lastOpened = [old.url.path: now.addingTimeInterval(-86400), stale.url.path: .distantPast]
+        XCTAssertEqual(q.run(in: root).map { $0.node.name }, ["stale.bin"],
+                       "昨天打开过的不算“半年没用过”;Spotlight 没记录的按修改时间算")
+
+        var byMod = q
+        byMod.basis = .modified
+        XCTAssertEqual(Set(byMod.run(in: root).map { $0.node.name }), ["old.bin", "stale.bin"],
+                       "按修改时间时不看打开时间")
+    }
+
+    @MainActor func testLastUsedCandidatesAreCappedToLargestFiles() {
+        let n = BigFileQuery.lastUsedCandidateCap + 50
+        let kids = (0..<n).map { file("f\($0).bin", Int64($0 + 1)) }
+        let root = dir("root", kids, rootPath: "/tmp/dl-cap")
+        let used = BigFileQuery(basis: .lastUsed).candidates(in: root)
+        XCTAssertEqual(used.count, BigFileQuery.lastUsedCandidateCap)
+        XCTAssertTrue(used.contains { $0.node.name == "f\(n - 1).bin" }, "留下的是最大的")
+        XCTAssertFalse(used.contains { $0.node.name == "f0.bin" })
+        XCTAssertEqual(BigFileQuery(basis: .modified).candidates(in: root).count, n, "按修改时间不截断")
+    }
+
+    func testLastOpenedFetchAnswersEveryPath() {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("dl-lo-\(UUID().uuidString)")
+        FileManager.default.createFile(atPath: tmp.path, contents: Data([1]))
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let r = LastOpened.fetch([tmp.path, "/nonexistent/dl-nothing"])
+        XCTAssertEqual(r.count, 2, "每个路径都要有结果(查不到的记 distantPast),否则界面会反复重查")
+        XCTAssertEqual(r["/nonexistent/dl-nothing"], .distantPast)
+    }
+
+    func testVolumeClassificationAndOrder() {
+        XCTAssertEqual(VolumeCatalog.classify(isStartup: true, isLocal: true, isInternal: true), .startup)
+        XCTAssertEqual(VolumeCatalog.classify(isStartup: false, isLocal: false, isInternal: false), .network)
+        XCTAssertEqual(VolumeCatalog.classify(isStartup: false, isLocal: true, isInternal: true), .internalDisk)
+        XCTAssertEqual(VolumeCatalog.classify(isStartup: false, isLocal: true, isInternal: false), .external)
+        func v(_ n: String, _ k: VolumeKind) -> VolumeInfo {
+            VolumeInfo(url: URL(fileURLWithPath: "/Volumes/" + n), name: n, kind: k, total: 100, available: 30)
+        }
+        let sorted = VolumeCatalog.sorted([v("Z-net", .network), v("b", .external), v("a", .external),
+                                           v("Macintosh HD", .startup)])
+        XCTAssertEqual(sorted.map { $0.name }, ["Macintosh HD", "a", "b", "Z-net"])
+        XCTAssertEqual(v("x", .external).used, 70)
+    }
+
     /// 回归:目录的 getattrlistbulk 记录比文件记录短(没有链接数 / 占用大小),
     /// 记录长度下限不能把目录误判成损坏,否则整盘扫描读空
     func testScanListsDirectoriesWithoutCorruptRecordError() throws {
