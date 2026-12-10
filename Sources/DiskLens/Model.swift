@@ -746,6 +746,9 @@ final class ViewModel: ObservableObject {
     @Published var topFiles: [Node] = []        // “按类型”模式下,所选类型里最大的文件
     @Published var hogs: [HogItem] = []         // “占用大户”列表
     @Published var hogsLoading = false
+    @Published var apps: [InstalledApp] = []     // “应用”页:已安装的应用和它们的残留
+    @Published var appsLoading = false
+    @Published var appChecked: Set<String> = []  // “应用”页里勾选的项目(路径)
     /// 统计占用大户期间又来了刷新请求:记下来,这一轮结束后再跑一次(以前直接丢掉,列表会停在旧数字上)
     var hogsQueued = false
     /// 排队的那次刷新要重新统计哪些路径;nil = 全部重新统计
@@ -851,6 +854,8 @@ final class ViewModel: ObservableObject {
     private(set) var segmentsVersion = 0
     private var scanner: DiskScanner?
     private var timer: Timer?
+    /// 当前这次扫描是定时扫描触发的(完成后在后台发通知)。手动开始新扫描会清掉它
+    var scheduledScanRunning = false
 
     private func rebuild() {
         segments = current.map { SunburstLayout.segments(for: $0) } ?? []
@@ -865,6 +870,7 @@ final class ViewModel: ObservableObject {
     }
 
     func scan(_ url: URL) {
+        scheduledScanRunning = false
         scanner?.cancel()
         resetDuplicateSearch()
         timer?.invalidate()
@@ -946,6 +952,7 @@ final class ViewModel: ObservableObject {
         }
         scanDelta = previous.map { ScanDelta(prevDate: $0.date, prevSize: $0.size, newSize: result.size) }
         scanning = false
+        if candidate.wasCancelled { scheduledScanRunning = false } else { notifyScheduledScanFinished() }
         return cacheGeneration
     }
 
@@ -1207,6 +1214,8 @@ final class ViewModel: ObservableObject {
         saveCache()
         // 以前每删一样东西就把 20 个位置(包括整个 ~/Library/Caches、Docker 目录)全部重新量一遍
         if !hogs.isEmpty, !trashed.isEmpty { refreshHogs(affecting: trashed) }
+        // 卸载了应用 / 清掉了残留:应用页的列表和大小已经过时,重新查找
+        if !apps.isEmpty, !trashed.isEmpty { loadApps() }
         if !dupGroups.isEmpty { pruneDuplicates() }
         refreshBigFiles()
         refreshExtStats()

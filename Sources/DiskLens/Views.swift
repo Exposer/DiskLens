@@ -496,6 +496,8 @@ struct FileListView: View {
                 BigFileListView(vm: vm, node: node)
             case .hogs:
                 HogListView(vm: vm)
+            case .apps:
+                AppListView(vm: vm)
             case .dups:
                 DupListView(vm: vm)
             }

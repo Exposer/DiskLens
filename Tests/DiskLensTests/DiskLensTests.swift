@@ -472,6 +472,116 @@ final class DiskLensTests: XCTestCase {
         }
     }
 
+    // MARK: 应用残留
+
+    private let home = URL(fileURLWithPath: "/Users/test", isDirectory: true)
+    private func lib(_ rel: String) -> String { "/Users/test/Library/" + rel }
+
+    func testLeftoversMatchBundleIdExactly() {
+        let present: Set<String> = [
+            lib("Application Support/com.foo.bar"), lib("Caches/com.foo.bar"),
+            lib("Preferences/com.foo.bar.plist"), lib("Containers/com.foo.bar"),
+            lib("Saved Application State/com.foo.bar.savedState"),
+            // 名字相近但不是同一个 bundle id:绝不能匹配
+            lib("Application Support/com.foo.bar2"), lib("Preferences/com.foo.bar.helper.plist"),
+            lib("Caches/com.foo")
+        ]
+        let found = AppLeftovers.find(bundleID: "com.foo.bar", names: [], home: home,
+                                      groupContainers: [], launchAgents: [],
+                                      exists: { present.contains($0.path) })
+        XCTAssertEqual(Set(found.map { $0.url.path }), [
+            lib("Application Support/com.foo.bar"), lib("Caches/com.foo.bar"),
+            lib("Preferences/com.foo.bar.plist"), lib("Containers/com.foo.bar"),
+            lib("Saved Application State/com.foo.bar.savedState")])
+        XCTAssertTrue(found.allSatisfy { !$0.byName })
+    }
+
+    func testLeftoversNeverSearchedForAppleAppsOrBadBundleIds() {
+        let everything: (URL) -> Bool = { _ in true }
+        for id in ["com.apple.Safari", "", "nodots", "a/b.c"] {
+            XCTAssertTrue(AppLeftovers.find(bundleID: id, names: ["Safari"], home: home,
+                                            groupContainers: ["group.\(id)"], launchAgents: [],
+                                            exists: everything).isEmpty, "不该查找: \(id)")
+        }
+    }
+
+    func testNameMatchesAreFlaggedAndGenericNamesSkipped() {
+        let present: Set<String> = [lib("Application Support/Code"), lib("Application Support/Google"),
+                                    lib("Logs/Code")]
+        let found = AppLeftovers.find(bundleID: "com.microsoft.VSCode", names: ["Code", "Google", "ab"],
+                                      home: home, groupContainers: [], launchAgents: [],
+                                      exists: { present.contains($0.path) })
+        XCTAssertEqual(Set(found.map { $0.url.path }), [lib("Application Support/Code"), lib("Logs/Code")])
+        XCTAssertTrue(found.allSatisfy { $0.byName }, "只按名字对上的必须标记,让用户核对")
+    }
+
+    func testGroupContainerAndLaunchAgentRules() {
+        XCTAssertTrue(AppLeftovers.groupContainerMatches("group.com.foo.bar", bundleID: "com.foo.bar"))
+        XCTAssertTrue(AppLeftovers.groupContainerMatches("ABCDE12345.com.foo.bar", bundleID: "com.foo.bar"))
+        XCTAssertTrue(AppLeftovers.groupContainerMatches("com.foo.bar", bundleID: "com.foo.bar"))
+        XCTAssertFalse(AppLeftovers.groupContainerMatches("group.com.foo.barista", bundleID: "com.foo.bar"))
+        XCTAssertFalse(AppLeftovers.groupContainerMatches("group.com.other", bundleID: "com.foo.bar"))
+        XCTAssertTrue(AppLeftovers.launchAgentMatches("com.foo.bar.plist", bundleID: "com.foo.bar"))
+        XCTAssertTrue(AppLeftovers.launchAgentMatches("com.foo.bar.helper.plist", bundleID: "com.foo.bar"))
+        XCTAssertFalse(AppLeftovers.launchAgentMatches("com.foo.barista.plist", bundleID: "com.foo.bar"))
+        XCTAssertFalse(AppLeftovers.launchAgentMatches("com.foo.bar.txt", bundleID: "com.foo.bar"))
+    }
+
+    @MainActor func testDefaultCheckedExcludesNameMatches() {
+        var app = InstalledApp(url: URL(fileURLWithPath: "/Applications/Foo.app"), name: "Foo",
+                               names: ["Foo"], bundleID: "com.foo.bar")
+        app.leftovers = [
+            Leftover(url: URL(fileURLWithPath: lib("Caches/com.foo.bar")), kind: .caches, byName: false),
+            Leftover(url: URL(fileURLWithPath: lib("Application Support/Foo")), kind: .support, byName: true)]
+        let checked = ViewModel.defaultChecked(for: [app])
+        XCTAssertTrue(checked.contains("/Applications/Foo.app"))
+        XCTAssertTrue(checked.contains(lib("Caches/com.foo.bar")))
+        XCTAssertFalse(checked.contains(lib("Application Support/Foo")))
+    }
+
+    // MARK: 用量趋势 / 定时扫描
+
+    private func sample(_ t: Double, used: Int64, free: Int64 = 100) -> UsageSample {
+        UsageSample(t: t, total: 1000, used: used, purgeable: 10, free: free)
+    }
+
+    func testUsageSamplingInterval() {
+        XCTAssertTrue(UsageHistory.shouldRecord(last: nil, now: 1000))
+        XCTAssertFalse(UsageHistory.shouldRecord(last: 1000, now: 1000 + 3600))
+        XCTAssertTrue(UsageHistory.shouldRecord(last: 1000, now: 1000 + UsageHistory.minInterval))
+        XCTAssertTrue(UsageHistory.shouldRecord(last: 5000, now: 1000), "系统时间被往回拨时也要记")
+    }
+
+    func testUsageHistoryIsCappedKeepingNewest() {
+        var s: [UsageSample] = []
+        for i in 0..<5 { s = UsageHistory.appending(sample(Double(i), used: Int64(i)), to: s, limit: 3) }
+        XCTAssertEqual(s.map { $0.t }, [2, 3, 4])
+    }
+
+    func testUsageWindowAndChange() {
+        let now = Date(timeIntervalSince1970: 100 * 86400)
+        let s = [sample(10 * 86400, used: 100), sample(95 * 86400, used: 300),
+                 sample(99 * 86400, used: 340, free: 60)]
+        XCTAssertEqual(UsageHistory.window(s, range: .week, now: now).count, 2)
+        XCTAssertEqual(UsageHistory.window(s, range: .all, now: now).count, 3)
+        let c = UsageHistory.change(UsageHistory.window(s, range: .week, now: now))
+        XCTAssertEqual(c?.used, 40)
+        XCTAssertEqual(c?.available, -40, "free 100→60,purgeable 不变")
+        XCTAssertNil(UsageHistory.change([s[0]]), "只有一个点算不出变化")
+    }
+
+    func testScanScheduleDueLogic() {
+        let now = Date(timeIntervalSince1970: 10 * 86400)
+        let hourAgo = now.addingTimeInterval(-3600)
+        let dayAgo = now.addingTimeInterval(-86400)
+        XCTAssertFalse(ScanSchedule.off.isDue(last: nil, now: now))
+        XCTAssertFalse(ScanSchedule.daily.isDue(last: hourAgo, now: now))
+        XCTAssertTrue(ScanSchedule.daily.isDue(last: dayAgo, now: now))
+        XCTAssertFalse(ScanSchedule.weekly.isDue(last: dayAgo, now: now))
+        XCTAssertTrue(ScanSchedule.weekly.isDue(last: now.addingTimeInterval(-7 * 86400), now: now))
+        XCTAssertTrue(ScanSchedule.daily.isDue(last: now.addingTimeInterval(3600), now: now), "上次时间在未来也算到期")
+    }
+
     /// 回归:目录的 getattrlistbulk 记录比文件记录短(没有链接数 / 占用大小),
     /// 记录长度下限不能把目录误判成损坏,否则整盘扫描读空
     func testScanListsDirectoriesWithoutCorruptRecordError() throws {

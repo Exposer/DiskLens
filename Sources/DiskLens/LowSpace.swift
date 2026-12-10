@@ -65,14 +65,14 @@ enum Notifier {
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
     }
 
-    static func post(title: String, body: String) {
+    static func post(title: String, body: String, identifier: String = "disklens.lowspace") {
         guard available else { return }
         let c = UNMutableNotificationContent()
         c.title = title
         c.body = body
         c.sound = .default
         UNUserNotificationCenter.current().add(
-            UNNotificationRequest(identifier: "disklens.lowspace", content: c, trigger: nil))
+            UNNotificationRequest(identifier: identifier, content: c, trigger: nil))
     }
 }
 
@@ -83,9 +83,16 @@ final class DiskMonitor: ObservableObject {
     @Published var lowSpace: VolumeUsage?       // 空间不足时的当前容量(nil = 没有不足)
     @Published var dismissed = false            // 窗口里的提示条被点了“忽略”
     private var timer: Timer?
+    /// 用量历史:上一次记录的时间。读完磁盘上的历史之前不记(免得每次启动都多记一个点)
+    private var lastUsageSample: Double?
+    private var usageHistoryLoaded = false
 
     func start() {
         guard timer == nil else { return }
+        Task.detached(priority: .utility) { [weak self] in
+            let last = UsageHistory.load().last?.t
+            await self?.usageHistoryReady(last: last)
+        }
         if Prefs.lowRule != .off && Prefs.lowNotify { Notifier.requestAuthIfNeeded() }
         check()
         // 窗口状态栏的容量条也用这里的数字(它以前自己每 5 秒读一次),所以检查得比原来的 60 秒勤一些。
@@ -99,9 +106,26 @@ final class DiskMonitor: ObservableObject {
     /// 检查一次;设置改变后也会马上调用。
     /// 所有 @Published 属性都只在值变了的时候才赋值:赋值就会让所有观察它的界面重绘,
     /// 而绝大多数检查什么都没变
+    private func usageHistoryReady(last: Double?) {
+        lastUsageSample = last
+        usageHistoryLoaded = true
+        if let u = usage { recordUsageIfDue(u) }
+    }
+
+    /// 每隔几个小时记一个点,供「趋势」图使用;写盘放到后台
+    private func recordUsageIfDue(_ u: VolumeUsage) {
+        let now = Date()
+        guard usageHistoryLoaded,
+              UsageHistory.shouldRecord(last: lastUsageSample, now: now.timeIntervalSince1970) else { return }
+        lastUsageSample = now.timeIntervalSince1970
+        let s = UsageSample(date: now, usage: u)
+        Task.detached(priority: .utility) { UsageHistory.record(s) }
+    }
+
     func check() {
         let now = VolumeUsage.read()
         if usage != now { usage = now }
+        if let u = now { recordUsageIfDue(u) }
         guard Prefs.lowRule != .off, let u = now, Prefs.lowRule.isLow(u) else {
             if lowSpace != nil { lowSpace = nil }
             if dismissed { dismissed = false }      // 空间恢复后,下次再不足会重新提醒
@@ -151,6 +175,22 @@ struct LowSpaceMenu: View {
                             Label(r.title, systemImage: "checkmark")
                         } else {
                             Text(r.title)
+                        }
+                    }
+                }
+            }
+            Divider()
+            Section(tr("定时扫描(上次扫描的目录)", "Scheduled scan (last scanned folder)")) {
+                ForEach(ScanSchedule.allCases) { sch in
+                    Button {
+                        Prefs.scanSchedule = sch
+                        if sch != .off && Prefs.lowNotify { Notifier.requestAuthIfNeeded() }
+                        monitor.objectWillChange.send()
+                    } label: {
+                        if Prefs.scanSchedule == sch {
+                            Label(sch.title, systemImage: "checkmark")
+                        } else {
+                            Text(sch.title)
                         }
                     }
                 }

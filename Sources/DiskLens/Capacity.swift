@@ -38,6 +38,7 @@ struct CapacityBar: View {
     /// 窗口很窄时用紧凑版:一条短的容量条 + 一个“可用”数字,不再显示三个图例
     var compact = false
     @State private var showInfo = false
+    @State private var showTrend = false
 
     private var usedColor: Color { tc(0.58, 0.6, 0.85) }
     private var purgeColor: Color { tc(0.10, 0.65, 0.95) }
@@ -66,6 +67,14 @@ struct CapacityBar: View {
                 .buttonStyle(.borderless)
                 .help(tr("什么是可清除空间?", "What is purgeable space?"))
                 .popover(isPresented: $showInfo, arrowEdge: .top) { info(u) }
+                Button {
+                    showTrend.toggle()
+                } label: {
+                    Image(systemName: "chart.xyaxis.line")
+                }
+                .buttonStyle(.borderless)
+                .help(tr("磁盘用量趋势", "Disk usage trend"))
+                .popover(isPresented: $showTrend, arrowEdge: .top) { TrendView() }
             } else {
                 Text(tr("无法读取磁盘容量", "Unable to read disk capacity"))
                     .font(.caption).foregroundStyle(.secondary)

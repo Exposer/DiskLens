@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum ViewMode: CaseIterable, Hashable {
-    case folders, types, big, hogs, dups
+    case folders, types, big, hogs, apps, dups
 
     var title: String {
         switch self {
@@ -9,6 +9,7 @@ enum ViewMode: CaseIterable, Hashable {
         case .types: return tr("文件类型", "Types")
         case .big: return tr("大文件", "Largest")
         case .hogs: return tr("占用大户", "Hogs")
+        case .apps: return tr("应用", "Apps")
         case .dups: return tr("重复文件", "Dupes")
         }
     }

@@ -46,5 +46,13 @@ struct RootView: View {
             .background(WindowAccessor { AppDelegate.shared?.adopt($0) })
             .tint(Prefs.theme.accent)
             .preferredColorScheme(Prefs.theme.scheme)
+            // 定时扫描:启动半分钟后查一次,之后每 5 分钟查一次是否到期(到期才会真的扫描)
+            .task {
+                try? await Task.sleep(nanoseconds: 30 * 1_000_000_000)
+                while !Task.isCancelled {
+                    vm.runScheduledScanIfDue()
+                    try? await Task.sleep(nanoseconds: 300 * 1_000_000_000)
+                }
+            }
     }
 }
