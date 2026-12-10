@@ -28,9 +28,20 @@ final class DupJob: @unchecked Sendable {
     private var text = ""
 
     var isCancelled: Bool { lock.lock(); defer { lock.unlock() }; return cancelledFlag }
-    func cancel() { lock.lock(); cancelledFlag = true; lock.unlock() }
+    /// `status`:取消后显示的文字。取消之后查找线程晚到的进度不再覆盖它
+    ///(以前进度计时器会在 0.2 秒内把「正在停止…」换回旧的进度数字)
+    func cancel(status: String? = nil) {
+        lock.lock()
+        cancelledFlag = true
+        if let status { text = status }
+        lock.unlock()
+    }
     var status: String { lock.lock(); defer { lock.unlock() }; return text }
-    func set(_ s: String) { lock.lock(); text = s; lock.unlock() }
+    func set(_ s: String) {
+        lock.lock(); defer { lock.unlock() }
+        guard !cancelledFlag else { return }
+        text = s
+    }
 }
 
 enum DupFinder {
@@ -268,8 +279,9 @@ extension ViewModel {
 
     func stopDuplicateSearch() {
         guard dupState == .running else { return }
-        dupJob?.cancel()
-        dupStatus = tr("正在停止…", "Stopping…")
+        let stopping = tr("正在停止…", "Stopping…")
+        dupJob?.cancel(status: stopping)
+        dupStatus = stopping
     }
 
     /// 清理之后,去掉已经不存在的文件,剩不到两份的组也去掉

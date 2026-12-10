@@ -95,14 +95,17 @@ enum DiffEngine {
         }
         kids.sort { abs($0.delta) > abs($1.delta) }
 
-        // 子项加起来不等于目录的变化量时,差额是被合并掉的小文件,补一行“其他”
-        let kidOld = kids.reduce(Int64(0)) { $0 + $1.old }
-        let kidNew = kids.reduce(Int64(0)) { $0 + $1.new }
-        let restOld = os - kidOld
-        let restNew = ns - kidNew
+        // 被合并掉的小文件(两边的“小文件”节点)变化够大时,补一行“其他”。
+        // 以前用“目录大小 − 列出的子项”来算这一行,没变化(没列出)的大文件夹也被算进去,
+        // 会显示成“小文件 50 GB → 50 GB”这样的错误数字
+        func smallBytes(_ x: Node?) -> Int64 {
+            (x?.children ?? []).reduce(Int64(0)) { $0 + ($1.isAggregate ? $1.size : 0) }
+        }
+        let restOld = smallBytes(o)
+        let restNew = smallBytes(n)
         if abs(restNew - restOld) >= threshold {
             kids.append(DiffNode(name: tr("其他(小文件等)", "Other (small items)"), url: ref.url,
-                                 isDir: false, isOther: true, old: max(0, restOld), new: max(0, restNew),
+                                 isDir: false, isOther: true, old: restOld, new: restNew,
                                  children: []))
         }
 

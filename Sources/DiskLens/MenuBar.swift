@@ -10,7 +10,8 @@ import ServiceManagement
 /// 小于 1 GB 时以前会显示成 "0 GB"(0.4 GB 四舍五入也是 0),现在改用 MB / KB
 func compactSize(_ bytes: Int64) -> String {
     let b = Double(bytes)
-    if b >= 1e12 { return String(format: "%.1f TB", b / 1e12) }
+    // 999.5 GB 起显示 "1.0 TB",不是 "1000 GB"(和下面 MB → GB 的进位同理)
+    if b >= 999.5e9 { return String(format: "%.1f TB", b / 1e12) }
     if b >= 1e9 { return String(format: "%.0f GB", b / 1e9) }
     let mb = b / 1e6
     if mb >= 999.5 { return String(format: "%.0f GB", b / 1e9) } // 999.6 MB 显示 "1 GB",不是 "1000 MB"

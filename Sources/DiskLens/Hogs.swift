@@ -294,7 +294,8 @@ struct HogListView: View {
                     .padding(6)
             }
         }
-        .onAppear { if vm.hogs.isEmpty { vm.refreshHogs() } }
+        // 切到这一页时 viewMode 的 didSet 已经开始统计了:这里再调用会被排队,整套位置(包括整个 ~/Library/Caches)要量两遍
+        .onAppear { if vm.hogs.isEmpty && !vm.hogsLoading { vm.refreshHogs() } }
     }
 
     private var header: some View {

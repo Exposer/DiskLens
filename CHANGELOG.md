@@ -11,6 +11,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). `0.1.0`–`0.23.
 ### Added / 新增
 - Unit tests for the Collector (batch collecting, nested items, "keep one copy"). / 新增收集器的单元测试(批量收集、嵌套项、「保留一份」)。
 - Unit test for the menu bar's compact size format. / 新增菜单栏短格式大小的单元测试。
+- Unit tests for the Compare "Other" row and for the duplicate search's "Stopping…" status. / 新增「对比」里「其他」一行和查重「正在停止…」状态的单元测试。
 
 ### Fixed / 修复
 - **Scanning an app bundle directly no longer mislabels everything**: choosing a `.app` bundle with "Choose Folder…" counted the files inside it by their own extensions (video, code, …) instead of as "Applications", so the type totals disagreed with the chart. / **直接扫描应用包不再把内容分错类**:用「选择文件夹…」选中一个 `.app` 时,里面的文件以前按自己的扩展名分类(视频、代码……),而不是算作「应用程序」,类型汇总和图表对不上。
@@ -24,6 +25,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). `0.1.0`–`0.23.
 - **The cache is no longer marked up to date while a newer cleanup is still being written**: a scan that finished during a cleanup could mark the saved result as in sync before the cleaned-up result reached the disk, so after the memory was released the pre-cleanup numbers could come back. / **写盘期间又清理过时,缓存不再误判为已同步**:扫描结束时如果正在清理,保存的结果可能在清理后的版本写入磁盘之前就被标记为已同步;之后内存释放再载入时,可能带回清理前的旧数字。
 - **Compare, duplicate search and CSV export handle edge cases safely**: changes made only by small files now appear in Compare, excluded folders stay excluded when selected directly, starting a new scan cancels duplicate results from the old scope, formula-like CSV names remain plain text even after leading whitespace, rapid scans keep distinct history snapshots, and an older cache write can no longer overwrite a newer result. / **对比、重复文件查找和 CSV 导出在边界情况下也保持准确安全**:只有小文件变化时「对比」现在也会显示;直接选中被排除的目录仍会跳过;开始新扫描会清除旧范围的重复结果;带前导空白的公式样式文件名在 CSV 中也会作为纯文本;快速连续扫描会分别保留历史快照;旧缓存写入也不会再覆盖新结果。
 - **Clear Cache no longer races with a background cache write**: clearing the cache while a scan result was still being written could let that write recreate the just-deleted files (or be deleted mid-write), and a superseded scan's late progress updates could briefly overwrite the new scan's numbers; stale cache-size measurements could also show the pre-clear size. In-flight writes are now invalidated before clearing, and late results from replaced scans/measurements are discarded. The Collector's cached paths are also validated against the actual item, so a recycled node address can no longer be mistaken for a previously collected item. / **清除缓存不再与后台写盘竞态**:扫描结果还在写入时清除缓存,那次写入可能把刚删掉的文件重新写出来(或写到一半被删掉);已被取代的旧扫描晚到的进度更新也可能短暂覆盖新扫描的数字;过期的缓存大小统计还可能盖过清除后的新数字。现在清除前先作废在途写入,被取代的扫描/统计的晚到结果也直接丢弃。收集器的路径缓存还会与实际的项做校验,节点地址被回收复用时不会再被误认成之前收集的项。
+
+- **Space Hogs are measured once, not twice, when you open the tab**: switching to the tab started a measurement and the list then queued a second full pass (including all of `~/Library/Caches`). / **打开「占用大户」时只统计一遍**:以前切到这一页会先开始统计,列表出现时又排队再完整统计一遍(包括整个 `~/Library/Caches`)。
+- **Stopping a duplicate search keeps showing "Stopping…"**: the progress text used to jump back to the old numbers a moment after you clicked Stop. / **停止查找重复文件时会一直显示「正在停止…」**:以前点了停止之后,进度文字马上又跳回旧的数字。
+- **The menu bar shows "1.0 TB" instead of "1000 GB"** when between 999.5 GB and 1 TB is available. / **可用空间在 999.5 GB 到 1 TB 之间时,菜单栏显示 "1.0 TB" 而不是 "1000 GB"**。
+- **Compare's "Other (small items)" row shows the right sizes**: its before/after sizes used to include unchanged folders next to it (e.g. "50 GB → 50 GB" for a few MB of small files); now they are only the small files themselves. / **「对比」里「其他(小文件)」一行的大小正确了**:以前它的前后大小把旁边没变化的文件夹也算了进去(几 MB 小文件显示成「50 GB → 50 GB」),现在只算小文件本身。
+- **Trashing a folder that contains the scanned folder empties the results**: for example, after scanning `~/Library/Caches/Homebrew` and trashing "App Caches" from Space Hogs, the deleted files stayed on screen and were saved to the cache. / **移走包含扫描目录的上级文件夹后,结果会清空**:例如扫描了 `~/Library/Caches/Homebrew` 后在「占用大户」里清理「应用缓存」,以前已删除的内容仍显示在界面上,还会被存进缓存。
+- **No more empty "0 files" rows in the extension list** after trashing a duplicate or hog that wasn't in the scan tree. / **移走不在扫描树里的重复文件或占用大户后,扩展名列表不再留下「0 个文件」的空行**。
 
 ## [1.2] - 2026-11-14
 

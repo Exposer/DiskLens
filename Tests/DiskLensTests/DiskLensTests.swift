@@ -138,6 +138,23 @@ final class DiskLensTests: XCTestCase {
         XCTAssertEqual(folder.children.first?.delta, 2 * mb)
     }
 
+    /// “其他(小文件)”一行只算小文件本身:没变化的大文件夹不能被算进它的前后大小
+    func testDiffOtherRowExcludesUnchangedSiblings() {
+        func small(_ megabytes: Int64) -> Node {
+            let n = Node(name: "小文件 / Small items", isDir: false, size: megabytes * mb)
+            n.isAggregate = true
+            return n
+        }
+        let old = dir("root", [dir("folder", [dir("big", [file("v.mov", 500)]), small(3)])], rootPath: "/tmp/dl-test")
+        let new = dir("root", [dir("folder", [dir("big", [file("v.mov", 500)]), small(5)])], rootPath: "/tmp/dl-test")
+        let r = DiffEngine.compute(old: old, oldDate: Date(timeIntervalSince1970: 1),
+                                   new: new, newDate: Date(timeIntervalSince1970: 2))
+        let other = r.tree.first?.children.first { $0.isOther }
+        XCTAssertEqual(other?.old, 3 * mb)
+        XCTAssertEqual(other?.new, 5 * mb)
+        XCTAssertEqual(other?.delta, 2 * mb)
+    }
+
     // MARK: 空间不足的阈值
 
     func testLowSpaceRules() {
@@ -161,6 +178,18 @@ final class DiskLensTests: XCTestCase {
         XCTAssertEqual(compactSize(999_600_000), "1 GB")       // 不能显示 "1000 MB"
         XCTAssertEqual(compactSize(500_000), "500 KB")
         XCTAssertEqual(compactSize(0), "0 KB")
+        XCTAssertEqual(compactSize(999_600_000_000), "1.0 TB") // 不能显示 "1000 GB"
+        XCTAssertEqual(compactSize(999_400_000_000), "999 GB")
+    }
+
+    /// 停止查重后,查找线程晚到的进度不能把「正在停止…」盖掉
+    func testDupJobKeepsStoppingStatusAfterCancel() {
+        let job = DupJob()
+        job.set("Listing files… 200 candidates")
+        job.cancel(status: "Stopping…")
+        job.set("Quick compare 10/40")
+        XCTAssertTrue(job.isCancelled)
+        XCTAssertEqual(job.status, "Stopping…")
     }
 
     // MARK: 导出

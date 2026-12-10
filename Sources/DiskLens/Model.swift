@@ -1054,8 +1054,12 @@ final class ViewModel: ObservableObject {
                 try FileManager.default.trashItem(at: url, resultingItemURL: nil)
                 trashed.append(url)
                 trashedPaths.insert(url.standardizedFileURL.path)
-                // 占用大户这类独立节点不在扫描树里:按路径找到树里对应的节点再摘除
-                if n.parent != nil {
+                // 占用大户这类独立节点不在扫描树里:按路径找到树里对应的节点再摘除。
+                // 被移走的是扫描根目录本身或它的上级(例如扫描了 ~/Library/Caches/Homebrew,又清理了「应用缓存」):
+                // 整棵树都没了。以前这种情况什么都不改,界面继续显示已删除的内容,还会被存进缓存
+                if let r = root, urlIsInside(r.url, of: url) {
+                    emptyTree(r)
+                } else if n.parent != nil {
                     detach(n)
                 } else if let target = findInTree(n.url) {
                     detach(target)
@@ -1198,6 +1202,15 @@ final class ViewModel: ObservableObject {
         }
     }
 
+    /// 扫描根目录(或它的上级)被移进了废纸篓:清空整棵树,只留下一个大小为 0 的根
+    /// 子节点的 parent 不清掉:recoverCurrent 要沿着它走到根,发现根已经不包含它们,才会退回到根
+    private func emptyTree(_ r: Node) {
+        r.children = []
+        r.size = 0
+        r.cats = [Int64](repeating: 0, count: Category.count)
+        r.extTotals = [:]
+    }
+
     /// q 变小了:它在同级里的位置可能不再符合“从大到小”,重新排一下
     private func resort(_ q: Node) {
         q.parent?.children.sort { $0.size > $1.size }
@@ -1245,10 +1258,12 @@ final class ViewModel: ObservableObject {
         var t = [Int64](repeating: 0, count: Category.count)
         if !isDir {
             t[Category.of(ext: extKey(url), inApp: cur.isInsideApp).rawValue] = s
-            if var tot = r.extTotals?[extKey(url)] {
+            let k = extKey(url)
+            if var tot = r.extTotals?[k] {
                 tot.bytes = max(0, tot.bytes - s)
                 tot.count = max(0, tot.count - 1)
-                r.extTotals?[extKey(url)] = tot
+                // 和 subtractExactExts 一样:减到空的扩展名整行去掉,不留一行“0 个文件 · 0 字节”
+                r.extTotals?[k] = (tot.count == 0 && tot.bytes == 0) ? nil : tot
             }
         } else {
             r.extTotals = nil
