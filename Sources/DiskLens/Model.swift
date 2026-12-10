@@ -504,6 +504,9 @@ final class DiskScanner: @unchecked Sendable {
                 if n < 0 {
                     let err = errno
                     if out.isEmpty && (err == ENOTSUP || err == EINVAL) { return listFallback(url) }
+                    // open 成功但读取时才被拒(EPERM / EACCES,比如 /Library/Caches 下受保护的目录)和 open 时被拒一样,
+                    // 算“无法读取的文件夹”,由顶部的权限提示统一说明,不能当成读取出错弹窗
+                    if err == EPERM || err == EACCES { noteDenied(dirPath); break }
                     // EIO 等错误以前直接 break,已读到的部分会被当成完整结果:记下来,让界面提示“结果可能不完整”
                     noteListError("getattrlistbulk(\(dirPath)): \(String(cString: strerror(err)))")
                     break
