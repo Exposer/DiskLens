@@ -418,6 +418,60 @@ final class DiskLensTests: XCTestCase {
         XCTAssertNotNil(vm.trashRefusalReason(for: oldFile))
     }
 
+    // MARK: 大文件搜索 / 占用大户目录
+
+    @MainActor private func searchTree() -> Node {
+        let movie = file("Holiday Movie.MP4", 500)
+        let note = file("notes.txt", 5)
+        let pkg = file("react.js", 20)
+        let nm = dir("node_modules", [pkg])
+        let proj = dir("proj", [nm, file("café.dmg", 80)])
+        return dir("root", [movie, note, proj], rootPath: "/tmp/dl-search")
+    }
+
+    @MainActor func testBigFileQueryMatchesNameCaseInsensitively() {
+        let root = searchTree()
+        let r = BigFileQuery(text: "holiday mp4").run(in: root)
+        XCTAssertEqual(r.map { $0.node.name }, ["Holiday Movie.MP4"])
+    }
+
+    @MainActor func testBigFileQueryMatchesFolderNamesInPath() {
+        let r = BigFileQuery(text: "node_modules").run(in: searchTree())
+        XCTAssertEqual(r.map { $0.node.name }, ["react.js"], "按上级文件夹名也能搜到里面的文件")
+    }
+
+    @MainActor func testBigFileQueryIgnoresDiacriticsAndRequiresAllTerms() {
+        let root = searchTree()
+        XCTAssertEqual(BigFileQuery(text: "CAFE").run(in: root).map { $0.node.name }, ["café.dmg"])
+        XCTAssertTrue(BigFileQuery(text: "cafe movie").run(in: root).isEmpty, "每个词都要匹配")
+    }
+
+    @MainActor func testBigFileQueryMinSizeAndLimitAndOrder() {
+        let root = searchTree()
+        let big = BigFileQuery(minSize: 50 * mb).run(in: root)
+        XCTAssertEqual(big.map { $0.node.name }, ["Holiday Movie.MP4", "café.dmg"], "按大小从大到小")
+        XCTAssertEqual(BigFileQuery(limit: 1).run(in: root).count, 1)
+    }
+
+    @MainActor func testBigFileQueryEmptyTextMatchesEverything() {
+        XCTAssertEqual(BigFileQuery(text: "   ").run(in: searchTree()).count, 4)
+    }
+
+    func testHogCatalogEntriesAreWellFormed() {
+        var ids = Set<String>()
+        for d in HogCatalog.all {
+            XCTAssertTrue(ids.insert(d.id).inserted, "重复的 id: \(d.id)")
+            XCTAssertFalse(d.path.hasPrefix("/"), "路径必须相对个人文件夹: \(d.id)")
+            XCTAssertFalse(d.path.contains(".."), "路径不能含 ..: \(d.id)")
+            XCTAssertFalse(d.path.isEmpty)
+            XCTAssertFalse(d.zh.isEmpty || d.en.isEmpty || d.descZh.isEmpty || d.descEn.isEmpty, d.id)
+            // 聊天记录 / 邮件等不能直接删文件夹的,必须是不可收集的
+            if ["wechat", "qq", "mail", "icloud-drive", "ollama"].contains(d.id) {
+                XCTAssertFalse(d.collectable, "\(d.id) 不能直接放进收集器")
+            }
+        }
+    }
+
     /// 回归:目录的 getattrlistbulk 记录比文件记录短(没有链接数 / 占用大小),
     /// 记录长度下限不能把目录误判成损坏,否则整盘扫描读空
     func testScanListsDirectoriesWithoutCorruptRecordError() throws {

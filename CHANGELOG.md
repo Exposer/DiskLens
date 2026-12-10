@@ -8,6 +8,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). `0.1.0`–`0.23.
 
 ## [Unreleased]
 
+### Added / 新增
+- **Search in the Largest tab**: type part of a file or folder name to find files (several words must all match; case and accents are ignored; searching a folder name finds the files inside it), and filter by minimum size (10 MB / 50 MB / 100 MB / 500 MB / 1 GB) on top of the existing type and age filters. / **「最大」页新增搜索**:输入文件名或文件夹名的一部分就能找文件(多个词要同时匹配;不分大小写和音标;搜文件夹名能找到里面的文件),并可在原有的类型、修改时间筛选之外再按最小大小(10 MB / 50 MB / 100 MB / 500 MB / 1 GB)筛选。
+- **More space hogs**: Xcode watchOS device support, Conda, Go modules, Maven, uv, Android virtual devices, Hugging Face and Ollama models, iPhone firmware (IPSW), Mail downloads and Mail data, iCloud Drive local copies, WeChat, QQ, Slack and Discord caches. Chat and mail data are info-only and can't be added to the Collector, so you can't wipe chat history by accident. / **占用大户新增更多位置**:Xcode watchOS 设备调试文件、Conda、Go 模块、Maven、uv、Android 模拟器设备、Hugging Face 和 Ollama 模型、iPhone 固件(IPSW)、邮件下载和邮件数据、iCloud 云盘本地副本、微信、QQ、Slack 和 Discord 缓存。聊天和邮件数据只提示、不能加入收集器,避免误删聊天记录。
+- Unit tests for the file search and for the hog catalog (unique ids, relative paths, info-only entries). / 新增文件搜索和占用大户目录的单元测试(id 不重复、路径是相对路径、只提示类条目不可收集)。
+
 ### Fixed / 修复
 - **Protected folders no longer pop up a "Permission denied" read error**: a folder that opens but can't be listed (for example under `/Library/Caches`) is now counted with the other unreadable folders in the banner at the top, instead of showing an "Operation Failed" alert. / **受保护的文件夹不再弹出「Permission denied」读取错误**:能打开但读不了内容的文件夹(比如 `/Library/Caches` 下的某些目录)现在和其它无法读取的文件夹一起计入顶部的提示条,不再弹出「操作失败」窗口。
 - **Scanning the whole disk no longer fails with "corrupt directory record" and shows 0 KB**: the new record-length check required every entry to be as long as a file's, but folders have shorter records, so every folder was treated as corrupt and the scan came back empty. / **扫描整个磁盘不再报「目录记录损坏」、结果也不再是 0 KB**:新加的记录长度校验要求每一项都和文件记录一样长,而文件夹的记录更短,于是每个文件夹都被当成损坏,扫描结果是空的。

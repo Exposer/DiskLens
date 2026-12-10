@@ -22,35 +22,57 @@ struct BigFile: Identifiable {
     var mod: Date? { node.mod }
 }
 
-extension ViewModel {
-    func refreshBigFiles() {
-        guard viewMode == .big, let cur = current else {
-            bigFiles = []
-            return
-        }
-        let filter = bigFilter
-        // 只保留“超过 N 个月没修改过”的文件;没有修改时间的文件(旧数据)在筛选时排除
-        let cutoff: Date? = bigMinAgeMonths > 0
-            ? Calendar.current.date(byAdding: .month, value: -bigMinAgeMonths, to: Date())
-            : nil
+/// 大文件排行榜的筛选条件。做成纯值 + 纯函数,不碰界面和磁盘,方便单元测试。
+struct BigFileQuery {
+    var category: Category? = nil
+    /// 只保留这个时间之前修改的文件;没有修改时间的文件(旧数据)在筛选时排除
+    var modifiedBefore: Date? = nil
+    /// 名称 / 路径搜索:按空白分成多个词,每个词都要出现(不分大小写、不分音标)
+    var text = ""
+    /// 最小字节数,0 = 不限
+    var minSize: Int64 = 0
+    var sort: BigSort = .size
+    var limit = 100
+
+    /// 搜索词(已小写、去掉首尾空白);空 = 不按名称筛选
+    var terms: [String] {
+        text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+            .split(whereSeparator: { $0.isWhitespace }).map(String.init)
+    }
+
+    /// 名称或相对路径是否匹配所有搜索词(路径包含上级文件夹名,所以搜 "node_modules" 能找到它里面的文件)
+    static func matches(terms: [String], relativePath: String, name: String) -> Bool {
+        if terms.isEmpty { return true }
+        let hay = (relativePath.isEmpty ? name : relativePath + "/" + name)
+            .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+        return terms.allSatisfy { hay.contains($0) }
+    }
+
+    /// 在 `root` 的整棵子树里找出符合条件的文件,排好序并截到 limit 个。
+    /// 只会看到扫描结果里有的节点(≥2MB 的文件;更小的被合并成“小文件”,不在其中)。
+    func run(in root: Node) -> [BigFile] {
+        let terms = self.terms
         var out: [BigFile] = []
-        func walk(_ n: Node, inApp: Bool) {
+        func walk(_ n: Node, inApp: Bool, relPath: String) {
             for c in n.children where !c.isAggregate {
                 if c.isDir {
-                    walk(c, inApp: inApp || c.isAppBundle)
+                    walk(c, inApp: inApp || c.isAppBundle,
+                         relPath: relPath.isEmpty ? c.name : relPath + "/" + c.name)
                 } else {
+                    if c.size < minSize { continue }
                     let cat = Category.of(ext: c.ext, inApp: inApp)
-                    if let f = filter, f != cat { continue }
-                    if let cutoff {
-                        guard let m = c.mod, m < cutoff else { continue }
+                    if let category, category != cat { continue }
+                    if let modifiedBefore {
+                        guard let m = c.mod, m < modifiedBefore else { continue }
                     }
+                    if !Self.matches(terms: terms, relativePath: relPath, name: c.name) { continue }
                     out.append(BigFile(node: c, category: cat))
                 }
             }
         }
-        walk(cur, inApp: cur.isInsideApp)
+        walk(root, inApp: root.isInsideApp, relPath: "")
 
-        switch bigSort {
+        switch sort {
         case .size:
             out.sort { $0.node.size > $1.node.size }
         case .oldest:
@@ -60,7 +82,28 @@ extension ViewModel {
                 return a == b ? $0.node.size > $1.node.size : a < b
             }
         }
-        bigFiles = Array(out.prefix(bigLimit))
+        return Array(out.prefix(limit))
+    }
+}
+
+extension ViewModel {
+    func refreshBigFiles() {
+        guard viewMode == .big, let cur = current else {
+            bigFiles = []
+            return
+        }
+        let cutoff: Date? = bigMinAgeMonths > 0
+            ? Calendar.current.date(byAdding: .month, value: -bigMinAgeMonths, to: Date())
+            : nil
+        let q = BigFileQuery(category: bigFilter, modifiedBefore: cutoff, text: bigQuery,
+                             minSize: Int64(bigMinSizeMB) * 1_000_000, sort: bigSort, limit: bigLimit)
+        bigFiles = q.run(in: cur)
+    }
+
+    /// 有没有在按名称 / 大小 / 时间 / 类型筛选(决定空结果时显示哪句提示)
+    var bigIsFiltering: Bool {
+        bigMinAgeMonths > 0 || bigMinSizeMB > 0 || bigFilter != nil
+            || !bigQuery.trimmingCharacters(in: .whitespaces).isEmpty
     }
 }
 
@@ -77,9 +120,9 @@ struct BigFileListView: View {
             Divider()
 
             if vm.bigFiles.isEmpty {
-                Text(vm.bigMinAgeMonths > 0
-                     ? tr("没有符合条件的文件(2MB 以上、且在这段时间内没修改过)",
-                          "No matching files (2 MB or more and not modified in that time)")
+                Text(vm.bigIsFiltering
+                     ? tr("没有符合条件的文件(只搜索 2MB 以上的文件)",
+                          "No matching files (only files of 2 MB or more are searched)")
                      : tr("这里没有 2MB 以上的文件", "No files of 2 MB or more here"))
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -104,6 +147,20 @@ struct BigFileListView: View {
 
     private func filters(total: Int64) -> some View {
         VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField(tr("搜索文件名或文件夹名(多个词用空格隔开)", "Search file or folder names (separate words with spaces)"),
+                          text: $vm.bigQuery)
+                    .textFieldStyle(.plain)
+                if !vm.bigQuery.isEmpty {
+                    Button { vm.bigQuery = "" } label: { Image(systemName: "xmark.circle.fill") }
+                        .buttonStyle(.borderless)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(RoundedRectangle(cornerRadius: 6).fill(.quaternary))
             HStack(spacing: 8) {
                 Picker("", selection: $vm.bigFilter) {
                     Text(tr("全部类型", "All types")).tag(Category?.none)
@@ -127,6 +184,18 @@ struct BigFileListView: View {
                 .fixedSize()
             }
             HStack(spacing: 8) {
+                Picker("", selection: $vm.bigMinSizeMB) {
+                    Text(tr("不限大小", "Any size")).tag(0)
+                    Text(tr("≥ 10 MB", "≥ 10 MB")).tag(10)
+                    Text(tr("≥ 50 MB", "≥ 50 MB")).tag(50)
+                    Text(tr("≥ 100 MB", "≥ 100 MB")).tag(100)
+                    Text(tr("≥ 500 MB", "≥ 500 MB")).tag(500)
+                    Text(tr("≥ 1 GB", "≥ 1 GB")).tag(1000)
+                }
+                .pickerStyle(.menu)
+                .labelsHidden()
+                .fixedSize()
+
                 Picker("", selection: $vm.bigSort) {
                     ForEach(BigSort.allCases, id: \.self) { Text($0.title).tag($0) }
                 }

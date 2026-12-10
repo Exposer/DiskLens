@@ -763,6 +763,8 @@ final class ViewModel: ObservableObject {
     @Published var bigLimit = 100 { didSet { refreshBigFiles() } }
     @Published var bigMinAgeMonths = 0 { didSet { refreshBigFiles() } }   // 0 = 不限修改时间
     @Published var bigSort: BigSort = .size { didSet { refreshBigFiles() } }
+    @Published var bigQuery = "" { didSet { refreshBigFiles() } }          // 名称 / 路径搜索
+    @Published var bigMinSizeMB = 0 { didSet { refreshBigFiles() } }       // 0 = 不限大小
     @Published var dupGroups: [DupGroup] = []   // 重复文件查找结果
     @Published var dupState: DupState = .idle
     @Published var dupStatus = ""
