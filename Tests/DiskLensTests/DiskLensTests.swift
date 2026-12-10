@@ -418,6 +418,23 @@ final class DiskLensTests: XCTestCase {
         XCTAssertNotNil(vm.trashRefusalReason(for: oldFile))
     }
 
+    /// 回归:目录的 getattrlistbulk 记录比文件记录短(没有链接数 / 占用大小),
+    /// 记录长度下限不能把目录误判成损坏,否则整盘扫描读空
+    func testScanListsDirectoriesWithoutCorruptRecordError() throws {
+        let base = FileManager.default.temporaryDirectory
+            .appendingPathComponent("dl-scan-\(UUID().uuidString)")
+        let sub = base.appendingPathComponent("sub/inner")
+        try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
+        try Data(count: 64 * 1024).write(to: sub.appendingPathComponent("a.bin"))
+        try Data(count: 8 * 1024).write(to: base.appendingPathComponent("b.bin"))
+        defer { try? FileManager.default.removeItem(at: base) }
+
+        let scanner = DiskScanner()
+        let root = scanner.scan(base)
+        XCTAssertNil(scanner.listError)
+        XCTAssertGreaterThanOrEqual(root.size, 72 * 1024)
+    }
+
     /// 旧扫描树的根没有 parent,换根前必须标记失效,否则会被当成独立节点放行
     @MainActor func testRetiredOldRootIsRefusedForTrash() {
         let vm = ViewModel()

@@ -489,11 +489,13 @@ final class DiskScanner: @unchecked Sendable {
             // vnode 类型(sys/vnode.h 没有导出到用户态)
             let vDir: UInt32 = 2, vLnk: UInt32 = 5
 
-            // 一条记录最短也要装下:长度 + 属性集 + 名字引用 + 设备号 + 类型 + 修改时间 + 文件号 + 链接数 + 占用大小。
+            // 一条记录最短也要装下:长度 + 属性集 + 名字引用 + 设备号 + 类型 + 修改时间 + 文件号。
+            // 注意不含链接数 / 占用大小:这两项是文件专属属性,目录的记录里根本没有(实测 / 下的目录记录
+            // 只有 72 字节,比文件记录短 12 字节)。把它们算进下限会把每个目录都当成损坏记录,整盘扫描直接读空。
             // 记录头里的 recLen 是文件系统给的,不能直接信任:损坏的记录可能为 0(指针不前进会死循环)
             // 或大到越出缓冲区(会越界读),都必须先校验再解析。
             let minRecLen = 4 + MemoryLayout<attribute_set_t>.size + MemoryLayout<attrreference_t>.size
-                + 4 + 4 + MemoryLayout<timespec>.size + 8 + 4 + 8
+                + 4 + 4 + MemoryLayout<timespec>.size + 8
             let bufEnd = buf + bufSize
             var corrupt = false
 
