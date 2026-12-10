@@ -250,9 +250,7 @@ final class DiskScanner: @unchecked Sendable {
             if e.isDir {
                 group.enter()
                 DispatchQueue.global(qos: .userInitiated).async {
-                    self.scanSemaphore.wait()
                     self.buildAsync(e.url, inApp: rootInApp, depth: 1) { n in
-                        self.scanSemaphore.signal()
                         results.set(i, n)
                         group.leave()
                     }
@@ -302,7 +300,7 @@ final class DiskScanner: @unchecked Sendable {
     /// 并行扫描的并发任务上限。只限深度不限广度时,~/Library 等目录在 2–3 层就有上千个子目录,
     /// 每个任务在 list() 里都要 open() 一个目录,并发 FD 数会触及 EMFILE,open 失败又静默返回空,
     /// 结果就是悄悄少算。32 个任务已能跑满多核,单个任务同时只持有一个 FD,32 远小于进程默认的 256 个 FD 上限。
-    /// 信号量在子任务内部(开始时)获取、完成时释放,而不是由父任务在派发前获取:
+    /// 信号量只在 buildAsync 里列目录 / 顺序扫描的那一段持有,派发子任务前就释放(见 buildAsync):
     /// 父任务派发子任务后就返回了,它自己不占线程;如果父任务先占一个名额再等下一个名额,
     /// 所有名额都可能被正在等名额的父任务占满,谁也派发不出子任务,就死锁了。
     static let maxConcurrentScanTasks = 32
@@ -411,8 +409,17 @@ final class DiskScanner: @unchecked Sendable {
     private func buildAsync(_ url: URL, inApp: Bool, depth: Int, done: @escaping @Sendable (Node) -> Void) {
         let node = Node(url: url, isDir: true, size: 0)
         if isCancelled { done(node); return }
+        // 名额只在本任务自己列目录 / 顺序扫描时占用,派发子任务之前就释放:
+        // done 要等整棵子树都完成才会被调用,如果名额留到 done 再释放,
+        // 32 个正在等子任务的父任务会占满所有名额,子任务永远拿不到,就死锁了。
+        scanSemaphore.wait()
         let lv = scanLevel(url, inApp: inApp)
-        if lv.dirs.isEmpty { complete(node, lv, subs: []); done(node); return }
+        if lv.dirs.isEmpty {
+            complete(node, lv, subs: [])
+            scanSemaphore.signal()
+            done(node)
+            return
+        }
         if depth >= Self.parallelDepth {
             var subs = [Node?]()
             for e in lv.dirs {
@@ -420,17 +427,15 @@ final class DiskScanner: @unchecked Sendable {
                 subs.append(build(e.url, isDir: true, size: 0, inApp: lv.inApp))
             }
             complete(node, lv, subs: subs)
+            scanSemaphore.signal()
             done(node)
             return
         }
+        scanSemaphore.signal()
         let pending = Pending(lv.dirs.count)
         for (i, e) in lv.dirs.enumerated() {
             DispatchQueue.global(qos: .userInitiated).async {
-                self.scanSemaphore.wait()
                 self.buildAsync(e.url, inApp: lv.inApp, depth: depth + 1) { child in
-                    // buildAsync 保证恰好调一次 done(取消、空目录、顺序分支、最后一个子任务都会调),
-                    // 所以这里恰好释放一次名额。
-                    self.scanSemaphore.signal()
                     pending.lock.lock()
                     pending.subs[i] = child
                     pending.remaining -= 1
@@ -455,7 +460,12 @@ final class DiskScanner: @unchecked Sendable {
             if dirPath.count > 1, dirPath.hasSuffix("/") { dirPath.removeLast() }
             let fd = open(dirPath, O_RDONLY | O_DIRECTORY)
             guard fd >= 0 else {
-                if errno == EPERM || errno == EACCES { noteDenied(dirPath) }
+                let err = errno
+                if err == EPERM || err == EACCES { noteDenied(dirPath) }
+                else if err != ENOENT && err != ENOTDIR {
+                    // EMFILE / ENFILE 等:以前静默当成空目录,会悄悄少算
+                    noteListError("open failed in \(dirPath): \(String(cString: strerror(err)))")
+                }
                 return []
             }
             defer { close(fd) }
