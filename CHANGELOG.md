@@ -36,6 +36,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). `0.1.0`–`0.23.
 - **Launching at login stays out of the Dock**: DiskLens starts quietly in the menu bar at login, but the Dock icon came back as soon as any setting was saved (for example when the low-space notification was sent), while the window stayed hidden. / **开机启动后不再自己出现在 Dock 里**:开机时 DiskLens 只在菜单栏里安静启动,但以前只要保存了任何一项设置(比如发出空间不足通知时),Dock 图标就会重新出现,而窗口仍是隐藏的。
 - **Space Hogs in the Collector show their current size**: after you cleaned part of a hog that was already in the Collector, its chip and the Collector total kept the old size; they now update when the hogs are re-measured. / **收集器里的占用大户显示最新大小**:已放进收集器的占用大户被清理掉一部分后,以前标签和收集器合计仍是旧大小;现在重新统计后会同步更新。
 - **"Add all safe items to Collector" adds them in one step** instead of rebuilding the Collector once per item. / **「全部可清理加入收集器」一次完成**,不再每加一项就重建一次收集器。
+
 ## [1.2] - 2026-11-14
 
 ### Added / 新增
