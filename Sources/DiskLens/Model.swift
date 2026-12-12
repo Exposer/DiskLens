@@ -1021,6 +1021,11 @@ final class ViewModel: ObservableObject {
             }
             pendingPath = []
             current = node
+            // 释放内存时清掉过派生数据(topFiles、bigFiles、查重结果……),从缓存载回后
+            // 按视图重新算出来,否则各视图会继续显示释放前的旧数据
+            refreshTopFiles()
+            refreshBigFiles()
+            refreshExtStats()
         } else {
             scan(url)
         }
@@ -1044,6 +1049,8 @@ final class ViewModel: ObservableObject {
         hovered = nil
         dragging = nil
         topFiles = []; bigFiles = []; extStats = []; extHighlight = [:]
+        // 查重结果存的是节点引用,和扫描树一起失效:留下会让「按大小保留」按已不存在的树去移文件
+        dupState = .idle; dupStatus = nil; dupGroups = []
         scanner = nil          // 连同它保存的扩展名总表一起释放
         current = nil          // 触发 rebuild():环形图分段清空
         retireRoot()

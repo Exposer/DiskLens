@@ -566,6 +566,27 @@ final class DiskLensTests: XCTestCase {
         UsageSample(t: t, total: 1000, used: used, purgeable: 10, free: free)
     }
 
+    /// 回归:清理应用残留后 loadApps 重新列出,以前把用户的勾选全部重置成默认。
+    /// 用户明确勾上/取消过的项要照旧,新出现的项才用默认勾选
+    @MainActor func testAppCheckedSurvivesRelist() {
+        let vm = ViewModel()
+        let appA = InstalledApp(url: URL(fileURLWithPath: "/Applications/A.app"), name: "A",
+                                names: ["A"], bundleID: "com.a")
+        let appB = InstalledApp(url: URL(fileURLWithPath: "/Applications/B.app"), name: "B",
+                                names: ["B"], bundleID: "com.b")
+        vm.apps = [appA, appB]
+        // 第一次列出:默认全勾(两个应用本身)
+        XCTAssertEqual(vm.finishListingApps(vm.apps), ["/Applications/A.app", "/Applications/B.app"])
+        // 用户取消勾选了 B
+        vm.appChecked = ["/Applications/A.app"]
+        // 清理后重新列出:同样的两个应用 + 新装的应用 C
+        let appC = InstalledApp(url: URL(fileURLWithPath: "/Applications/C.app"), name: "C",
+                                names: ["C"], bundleID: "com.c")
+        XCTAssertEqual(vm.finishListingApps([appA, appB, appC]), ["/Applications/A.app", "/Applications/C.app"])
+        // 再重新列出一次(没人改动):保持上一次的结果,不能又变回默认
+        XCTAssertEqual(vm.finishListingApps([appA, appB, appC]), ["/Applications/A.app", "/Applications/C.app"])
+    }
+
     func testUsageSamplingInterval() {
         XCTAssertTrue(UsageHistory.shouldRecord(last: nil, now: 1000))
         XCTAssertFalse(UsageHistory.shouldRecord(last: 1000, now: 1000 + 3600))

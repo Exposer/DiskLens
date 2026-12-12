@@ -230,7 +230,8 @@ enum AppLeftovers {
 // MARK: - ViewModel
 
 extension ViewModel {
-    /// 默认勾选:应用本身 + 按 bundle id 精确匹配的残留;按名称匹配的默认不勾选
+    /// 默认勾选:应用本身 + 按 bundle id 精确匹配的残留;按名称匹配的默认不勾选。
+    /// 测试里用:重新列出后 appChecked 的保留逻辑在 finishListingApps 里
     static func defaultChecked(for apps: [InstalledApp]) -> Set<String> {
         var s = Set<String>()
         for a in apps {
@@ -251,9 +252,22 @@ extension ViewModel {
         }
     }
 
-    private func finishListingApps(_ listed: [InstalledApp]) {
+    func finishListingApps(_ listed: [InstalledApp]) -> Set<String> {
+        let fresh = Self.defaultChecked(for: listed)
+        let oldDefaults = Self.defaultChecked(for: apps)
+        if appChecked.isEmpty || appChecked == oldDefaults {
+            // 没人改过勾选(或第一次载入):直接用默认勾选
+            appChecked = fresh
+        } else {
+            // 重新列出(清理后 / 手动刷新)时保留用户的勾选决定:被明确勾上或取消过的项照旧,
+            // 新出现的项才用默认勾选。以前每次清理应用残留后 loadApps 把用户的勾选全部重置
+            var next = fresh
+            for id in appChecked where !oldDefaults.contains(id) { next.insert(id) }   // 用户明确勾上的
+            for id in oldDefaults where !appChecked.contains(id) { next.remove(id) }   // 用户明确取消的
+            appChecked = next
+        }
         apps = listed
-        appChecked = Self.defaultChecked(for: listed)
+        return appChecked
     }
 
     private func finishSizingApps(_ sized: [InstalledApp]) {

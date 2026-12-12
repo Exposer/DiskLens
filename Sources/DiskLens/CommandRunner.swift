@@ -59,7 +59,8 @@ enum ProcessTree {
         let pids = [root] + descendants(of: root, in: currentTable())
         for pid in pids { kill(pid, SIGTERM) }
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 3) {
-            for pid in pids where kill(pid, 0) == 0 { kill(pid, SIGKILL) }
+            // kill(pid, 0) 返回 EPERM 也算活着:属于别的用户的进程收不到信号,不能反复补 SIGKILL
+            for pid in pids where kill(pid, 0) == 0 || errno == EPERM { kill(pid, SIGKILL) }
         }
     }
 }
