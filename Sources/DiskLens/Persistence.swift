@@ -245,11 +245,22 @@ enum ScanStore {
         return (root, snap.date, snap.unreadable ?? 0, snap.unreadableSamples ?? [])
     }
 
-    /// 已保存的扫描结果占用的磁盘空间
-    static func totalSize() -> Int64 {
+    /// 目录里哪些文件算“扫描缓存”:每个目录的最新结果 `scan-*.json`。
+    /// 同一目录里还放着磁盘用量趋势(`usage-history.json`):它不是缓存,清缓存时不能连它一起删,
+    /// 也不该算进“清除缓存 (xx MB)”里。
+    static func isCacheFile(_ name: String) -> Bool {
+        name.hasPrefix("scan-") && name.hasSuffix(".json")
+    }
+
+    /// 已保存的扫描结果(最新结果 + 历史快照)占用的磁盘空间
+    static func totalSize() -> Int64 { totalSize(in: directory) }
+
+    static func totalSize(in dir: URL) -> Int64 {
         let fm = FileManager.default
-        var files = (try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.fileSizeKey])) ?? []
-        files += (try? fm.contentsOfDirectory(at: historyDirectory, includingPropertiesForKeys: [.fileSizeKey])) ?? []
+        let history = dir.appendingPathComponent("history", isDirectory: true)
+        var files = ((try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.fileSizeKey])) ?? [])
+            .filter { isCacheFile($0.lastPathComponent) }
+        files += (try? fm.contentsOfDirectory(at: history, includingPropertiesForKeys: [.fileSizeKey])) ?? []
         return files.reduce(0) { sum, u in
             sum + Int64((try? u.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
         }
@@ -258,6 +269,17 @@ enum ScanStore {
     static func clearAll() {
         // 和写入共用同一把锁:清除和写盘并发时不会删到一半被重新写出文件(或反过来把正在写的文件删掉)
         writeLock.lock(); defer { writeLock.unlock() }
-        try? FileManager.default.removeItem(at: directory)
+        clear(in: directory)
+    }
+
+    /// 只删扫描缓存和历史快照,不动目录里的其它文件(磁盘用量趋势)。
+    /// 以前直接删掉整个 DiskLens 目录,点一下「清除缓存」就把几个月的趋势记录也清空了。
+    static func clear(in dir: URL) {
+        let fm = FileManager.default
+        for u in (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
+        where isCacheFile(u.lastPathComponent) {
+            try? fm.removeItem(at: u)
+        }
+        try? fm.removeItem(at: dir.appendingPathComponent("history", isDirectory: true))
     }
 }

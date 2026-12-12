@@ -595,10 +595,40 @@ final class DiskScanner: @unchecked Sendable {
         }
     }
 
+    enum ListErrorKind: Equatable { case denied, missing, other }
+
+    /// 把 FileManager 列目录的错误分成:没权限 / 目录已不存在(扫描期间被删,正常)/ 其它(结果可能不完整)
+    static func classifyListError(_ e: NSError) -> ListErrorKind {
+        var posix: Int32 = 0
+        if e.domain == NSPOSIXErrorDomain {
+            posix = Int32(e.code)
+        } else if let u = e.userInfo[NSUnderlyingErrorKey] as? NSError, u.domain == NSPOSIXErrorDomain {
+            posix = Int32(u.code)
+        }
+        if posix == EPERM || posix == EACCES { return .denied }
+        if posix == ENOENT || posix == ENOTDIR { return .missing }
+        if e.domain == NSCocoaErrorDomain {
+            if e.code == NSFileReadNoPermissionError { return .denied }
+            if e.code == NSFileReadNoSuchFileError || e.code == NSFileNoSuchFileError { return .missing }
+        }
+        return .other
+    }
+
     /// 旧的列目录方式:不支持 getattrlistbulk 的文件系统走这里
     private func listFallback(_ url: URL) -> [Entry] {
-        guard let items = try? FileManager.default.contentsOfDirectory(
-            at: url, includingPropertiesForKeys: Self.keys, options: []) else { return [] }
+        let items: [URL]
+        do {
+            items = try FileManager.default.contentsOfDirectory(
+                at: url, includingPropertiesForKeys: Self.keys, options: [])
+        } catch {
+            // 以前一律静默当成空目录:没权限的目录不会计入顶部的“无法读取”提示,其它错误也不会提示结果不完整
+            switch Self.classifyListError(error as NSError) {
+            case .denied: noteDenied(url.path)
+            case .missing: break
+            case .other: noteListError("\(url.path): \(error.localizedDescription)")
+            }
+            return []
+        }
         var out: [Entry] = []
         out.reserveCapacity(items.count)
         for u in items {
@@ -750,6 +780,9 @@ final class ViewModel: ObservableObject {
     @Published var apps: [InstalledApp] = []     // “应用”页:已安装的应用和它们的残留
     @Published var appsLoading = false
     @Published var appChecked: Set<String> = []  // “应用”页里勾选的项目(路径)
+    /// 应用列表正在查找 / 统计时又来了重新查找的请求(比如刚卸载了一个应用):记下来,这一轮结束后再查一次。
+    /// 以前这种请求直接被丢掉,列表会一直显示已经移走的应用
+    var appsReloadQueued = false
     /// 统计占用大户期间又来了刷新请求:记下来,这一轮结束后再跑一次(以前直接丢掉,列表会停在旧数字上)
     var hogsQueued = false
     /// 排队的那次刷新要重新统计哪些路径;nil = 全部重新统计

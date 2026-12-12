@@ -841,6 +841,78 @@ final class DiskLensTests: XCTestCase {
         XCTAssertNotNil(warn)
         XCTAssertTrue(warn?.contains("-a") ?? false)
     }
+
+    // MARK: 清除缓存不能带走趋势记录
+
+    /// 「清除缓存」只删扫描结果和历史快照;同一目录里的磁盘用量趋势要留着
+    func testClearingCacheKeepsUsageHistory() throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("disklens-test-\(UUID().uuidString)")
+        let hist = dir.appendingPathComponent("history")
+        try fm.createDirectory(at: hist, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+        try Data("{}".utf8).write(to: dir.appendingPathComponent("scan-abc.json"))
+        try Data("{}".utf8).write(to: hist.appendingPathComponent("hist-abc-1-2-x.json"))
+        try Data("[]".utf8).write(to: dir.appendingPathComponent("usage-history.json"))
+
+        XCTAssertEqual(ScanStore.totalSize(in: dir), 4, "趋势记录不算缓存")
+        ScanStore.clear(in: dir)
+
+        XCTAssertFalse(fm.fileExists(atPath: dir.appendingPathComponent("scan-abc.json").path))
+        XCTAssertFalse(fm.fileExists(atPath: hist.path))
+        XCTAssertTrue(fm.fileExists(atPath: dir.appendingPathComponent("usage-history.json").path))
+        XCTAssertEqual(ScanStore.totalSize(in: dir), 0)
+    }
+
+    func testCacheFileNames() {
+        XCTAssertTrue(ScanStore.isCacheFile("scan-1f2e.json"))
+        XCTAssertFalse(ScanStore.isCacheFile("usage-history.json"))
+        XCTAssertFalse(ScanStore.isCacheFile("scan-1f2e.json.tmp"))
+    }
+
+    // MARK: 命令输出里的多字节字符
+
+    func testUtf8ChunkerRejoinsCharactersSplitAcrossReads() {
+        let bytes = Array("清理完成✓ ok 🎉".utf8)
+        // 在每一个可能的位置切成两块,拼回来必须和原文一样,中间不能出现 �
+        for cut in 0...bytes.count {
+            let c = Utf8Chunker()
+            let out = c.feed(Data(bytes[..<cut])) + c.feed(Data(bytes[cut...])) + c.flush()
+            XCTAssertEqual(out, "清理完成✓ ok 🎉", "cut at \(cut)")
+        }
+        // 一个字节一个字节地喂
+        let c = Utf8Chunker()
+        var out = ""
+        for b in bytes { out += c.feed(Data([b])) }
+        XCTAssertEqual(out + c.flush(), "清理完成✓ ok 🎉")
+    }
+
+    func testUtf8ChunkerHoldsBackOnlyAnIncompleteTail() {
+        XCTAssertEqual(Utf8Chunker.completeLength(of: Array("abc".utf8)), 3)
+        XCTAssertEqual(Utf8Chunker.completeLength(of: Array("中".utf8)), 3)
+        XCTAssertEqual(Utf8Chunker.completeLength(of: Array(Array("a中".utf8).dropLast())), 1)
+        XCTAssertEqual(Utf8Chunker.completeLength(of: Array(Array("🎉".utf8).dropLast(2))), 0)
+        XCTAssertEqual(Utf8Chunker.completeLength(of: []), 0)
+        // 一直读不到后续字节(损坏的输出)时,flush 仍会把它交出去,不会丢
+        let c = Utf8Chunker()
+        XCTAssertEqual(c.feed(Data([0xE4, 0xB8])), "")
+        XCTAssertFalse(c.flush().isEmpty)
+    }
+
+    // MARK: 回退路径的列目录错误
+
+    func testListErrorClassification() {
+        func posix(_ code: Int32) -> NSError { NSError(domain: NSPOSIXErrorDomain, code: Int(code)) }
+        XCTAssertEqual(DiskScanner.classifyListError(posix(EPERM)), .denied)
+        XCTAssertEqual(DiskScanner.classifyListError(posix(EACCES)), .denied)
+        XCTAssertEqual(DiskScanner.classifyListError(posix(ENOENT)), .missing)
+        XCTAssertEqual(DiskScanner.classifyListError(posix(EIO)), .other)
+        XCTAssertEqual(DiskScanner.classifyListError(NSError(domain: NSCocoaErrorDomain, code: NSFileReadNoPermissionError)), .denied)
+        XCTAssertEqual(DiskScanner.classifyListError(NSError(domain: NSCocoaErrorDomain, code: NSFileReadNoSuchFileError)), .missing)
+        let wrapped = NSError(domain: NSCocoaErrorDomain, code: NSFileReadUnknownError,
+                              userInfo: [NSUnderlyingErrorKey: posix(EACCES)])
+        XCTAssertEqual(DiskScanner.classifyListError(wrapped), .denied)
+    }
 }
 
 

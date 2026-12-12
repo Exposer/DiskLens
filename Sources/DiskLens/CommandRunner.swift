@@ -65,6 +65,45 @@ enum ProcessTree {
     }
 }
 
+/// 管道一次读到的字节可能把一个多字节字符(比如中文)从中间切开;直接按块解码会得到 �。
+/// 这里把末尾不完整的那几个字节留到下一块再解码。
+final class Utf8Chunker: @unchecked Sendable {
+    private let lock = NSLock()
+    private var pending: [UInt8] = []
+
+    /// 喂入新读到的字节,返回现在可以安全解码的文字
+    func feed(_ data: Data) -> String {
+        lock.lock(); defer { lock.unlock() }
+        pending.append(contentsOf: data)
+        let cut = Self.completeLength(of: pending)
+        let text = String(decoding: pending[..<cut], as: UTF8.self)
+        pending.removeFirst(cut)
+        return text
+    }
+
+    /// 输出结束:剩下的字节(如果有)按原样解码
+    func flush() -> String {
+        lock.lock(); defer { lock.unlock() }
+        let text = String(decoding: pending, as: UTF8.self)
+        pending = []
+        return text
+    }
+
+    /// 末尾如果是被截断的多字节字符,返回它之前的长度;否则返回全长
+    static func completeLength(of bytes: [UInt8]) -> Int {
+        let n = bytes.count
+        var back = 1
+        while back <= 3, back <= n {
+            let b = bytes[n - back]
+            if b & 0xC0 == 0x80 { back += 1; continue }       // 续字节:再往前找起始字节
+            if b < 0xC0 { return n }                          // ASCII:没有被截断的字符
+            let need = b >= 0xF0 ? 4 : (b >= 0xE0 ? 3 : 2)
+            return need > back ? n - back : n
+        }
+        return n
+    }
+}
+
 /// 在 GUI 应用里,PATH 只有 /usr/bin:/bin 这几个,找不到 Homebrew、Cargo 等装的工具,这里补上常见位置
 enum ShellRunner {
     static var extraPath: String {
@@ -107,9 +146,16 @@ enum ShellRunner {
         p.standardOutput = pipe
         p.standardError = pipe
         p.standardInput = FileHandle.nullDevice      // 命令想提问时直接读到 EOF,不会一直等
+        let chunker = Utf8Chunker()
         pipe.fileHandleForReading.readabilityHandler = { h in
             let d = h.availableData
-            if !d.isEmpty { onOutput(String(decoding: d, as: UTF8.self)) }
+            if d.isEmpty {
+                // 读到 EOF:不摘掉处理器的话,它会在进程退出前一直空转地被反复调用
+                h.readabilityHandler = nil
+                return
+            }
+            let text = chunker.feed(d)
+            if !text.isEmpty { onOutput(text) }
         }
         do { try p.run() } catch {
             pipe.fileHandleForReading.readabilityHandler = nil
@@ -124,8 +170,8 @@ enum ShellRunner {
             try? pipe.fileHandleForReading.close()
             return -2
         }
-        let rest = pipe.fileHandleForReading.readDataToEndOfFile()
-        if !rest.isEmpty { onOutput(String(decoding: rest, as: UTF8.self)) }
+        let rest = chunker.feed(pipe.fileHandleForReading.readDataToEndOfFile()) + chunker.flush()
+        if !rest.isEmpty { onOutput(rest) }
         return p.terminationStatus
     }
 }
@@ -175,7 +221,9 @@ final class HogCommandRun: ObservableObject, Identifiable {
 
     private func append(_ s: String) {
         output += s
-        if output.count > Self.maxOutput { output = String(output.suffix(Self.maxOutput)) }
+        // String.count 要遍历整个字符串,每来一块输出都算一遍太慢;utf8.count 是 O(1)。
+        // 超过上限的 2 倍(字节)才裁剪,所以裁剪是偶尔一次,不是每块一次
+        if output.utf8.count > Self.maxOutput * 2 { output = String(output.suffix(Self.maxOutput)) }
     }
 
     private func finish(_ code: Int32, _ onFinish: @MainActor () -> Void) {

@@ -225,6 +225,12 @@ enum AppLeftovers {
         guard !app.bundleID.isEmpty else { return false }
         return NSWorkspace.shared.runningApplications.contains { $0.bundleIdentifier == app.bundleID }
     }
+
+    /// 正在运行的应用的 bundle id。列表每一行都要判断“是否在运行”,
+    /// 逐行去扫一遍运行中的进程很慢,所以每次绘制只取一次
+    static func runningBundleIDs() -> Set<String> {
+        Set(NSWorkspace.shared.runningApplications.compactMap { $0.bundleIdentifier })
+    }
 }
 
 // MARK: - ViewModel
@@ -242,7 +248,7 @@ extension ViewModel {
     }
 
     func loadApps() {
-        guard !appsLoading else { return }
+        guard !appsLoading else { appsReloadQueued = true; return }
         appsLoading = true
         Task.detached(priority: .utility) { [weak self] in
             let listed = await runBlocking(qos: .utility) { AppLeftovers.installedApps() }
@@ -273,6 +279,10 @@ extension ViewModel {
     private func finishSizingApps(_ sized: [InstalledApp]) {
         apps = sized.sorted { $0.totalSize > $1.totalSize }
         appsLoading = false
+        if appsReloadQueued {
+            appsReloadQueued = false
+            loadApps()
+        }
     }
 
     /// 这个应用当前勾选的项目(应用本身 + 勾选的残留),做成收集器里的节点
@@ -331,8 +341,9 @@ struct AppListView: View {
             } else {
                 ScrollView {
                     LazyVStack(spacing: 0) {
+                        let running = AppLeftovers.runningBundleIDs()
                         ForEach(shown) { app in
-                            row(app)
+                            row(app, running: running.contains(app.bundleID))
                             Divider()
                         }
                     }
@@ -371,7 +382,7 @@ struct AppListView: View {
         return i
     }
 
-    private func row(_ app: InstalledApp) -> some View {
+    private func row(_ app: InstalledApp, running: Bool) -> some View {
         let open = expanded == app.id
         return VStack(spacing: 0) {
             Button {
@@ -382,7 +393,7 @@ struct AppListView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 6) {
                             Text(app.name).lineLimit(1)
-                            if AppLeftovers.isRunning(app) {
+                            if running && !app.bundleID.isEmpty {
                                 Text(tr("运行中", "Running"))
                                     .font(.caption2)
                                     .padding(.horizontal, 6).padding(.vertical, 1)
