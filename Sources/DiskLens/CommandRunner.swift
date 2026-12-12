@@ -9,6 +9,61 @@ import AppKit
 //  - 需要交互确认的命令都用了非交互写法(如 docker system prune -f),标准输入接空设备,不会卡在提示上;
 //  - 所有命令都不带 sudo,不会提权;运行中可以随时停止。
 
+/// 进程树:「停止」必须连命令派生的子进程一起结束。只给 zsh 发信号的话,brew、docker 这类命令启动的子进程会继续跑
+/// (还握着输出管道,界面永远停在“运行中”)。
+enum ProcessTree {
+    /// 解析 `ps -axo pid=,ppid=` 的输出 → [进程号: 父进程号]
+    static func parse(_ text: String) -> [Int32: Int32] {
+        var t: [Int32: Int32] = [:]
+        for line in text.split(separator: "\n") {
+            let f = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
+            if f.count == 2, let pid = Int32(f[0]), let ppid = Int32(f[1]) { t[pid] = ppid }
+        }
+        return t
+    }
+
+    /// `root` 的所有后代(不含它自己),离 root 近的在前
+    static func descendants(of root: Int32, in table: [Int32: Int32]) -> [Int32] {
+        var children: [Int32: [Int32]] = [:]
+        for (pid, ppid) in table { children[ppid, default: []].append(pid) }
+        var out: [Int32] = []
+        var queue = [root]
+        var seen: Set<Int32> = [root]
+        while !queue.isEmpty {
+            let p = queue.removeFirst()
+            for c in (children[p] ?? []).sorted() where seen.insert(c).inserted {
+                out.append(c)
+                queue.append(c)
+            }
+        }
+        return out
+    }
+
+    /// 读出当前的进程表
+    static func currentTable() -> [Int32: Int32] {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/ps")
+        p.arguments = ["-axo", "pid=,ppid="]
+        let pipe = Pipe()
+        p.standardOutput = pipe
+        p.standardError = FileHandle.nullDevice
+        do { try p.run() } catch { return [:] }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        return parse(String(decoding: data, as: UTF8.self))
+    }
+
+    /// 结束 `root` 和它的全部后代。先拍下后代名单再发信号:root 一死,孩子就变成孤儿(父进程变成 1),就找不到了。
+    /// 先发 SIGTERM,几秒后还活着的再 SIGKILL
+    static func terminate(root: Int32) {
+        let pids = [root] + descendants(of: root, in: currentTable())
+        for pid in pids { kill(pid, SIGTERM) }
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 3) {
+            for pid in pids where kill(pid, 0) == 0 { kill(pid, SIGKILL) }
+        }
+    }
+}
+
 /// 在 GUI 应用里,PATH 只有 /usr/bin:/bin 这几个,找不到 Homebrew、Cargo 等装的工具,这里补上常见位置
 enum ShellRunner {
     static var extraPath: String {
@@ -27,13 +82,13 @@ enum ShellRunner {
         func attach(_ p: Process) {
             lock.lock(); defer { lock.unlock() }
             process = p
-            if cancelled, p.isRunning { p.terminate() }
+            if cancelled, p.isRunning { ProcessTree.terminate(root: p.processIdentifier) }
         }
 
         func cancel() {
             lock.lock(); defer { lock.unlock() }
             cancelled = true
-            if let p = process, p.isRunning { p.terminate() }
+            if let p = process, p.isRunning { ProcessTree.terminate(root: p.processIdentifier) }
         }
     }
 
@@ -63,9 +118,14 @@ enum ShellRunner {
         handle.attach(p)
         p.waitUntilExit()
         pipe.fileHandleForReading.readabilityHandler = nil
+        if handle.cancelled {
+            // 已取消:不再等管道读完(万一还有进程握着它,会一直卡住),直接关掉
+            try? pipe.fileHandleForReading.close()
+            return -2
+        }
         let rest = pipe.fileHandleForReading.readDataToEndOfFile()
         if !rest.isEmpty { onOutput(String(decoding: rest, as: UTF8.self)) }
-        return handle.cancelled ? -2 : p.terminationStatus
+        return p.terminationStatus
     }
 }
 

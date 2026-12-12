@@ -774,7 +774,8 @@ final class ViewModel: ObservableObject {
     @Published var bigLoadingUsage = false      // 正在向 Spotlight 查“最近使用”
     /// 路径 → 最后打开时间(distantPast = 没有记录)。新扫描开始时清空
     var lastOpenedCache: [String: Date] = [:]
-    var usageFetchToken = 0
+    /// 正在向 Spotlight 查询的路径(查完才进缓存,期间不能重复去查)
+    var lastOpenedInFlight: Set<String> = []
     @Published var dupGroups: [DupGroup] = []   // 重复文件查找结果
     @Published var dupState: DupState = .idle
     @Published var dupStatus = ""
@@ -879,6 +880,7 @@ final class ViewModel: ObservableObject {
     func scan(_ url: URL) {
         scheduledScanRunning = false
         lastOpenedCache = [:]
+        lastOpenedInFlight = []
         scanner?.cancel()
         resetDuplicateSearch()
         timer?.invalidate()

@@ -103,9 +103,6 @@ final class DiskMonitor: ObservableObject {
         timer?.tolerance = 5       // 允许系统把唤醒和别的任务合并,省电
     }
 
-    /// 检查一次;设置改变后也会马上调用。
-    /// 所有 @Published 属性都只在值变了的时候才赋值:赋值就会让所有观察它的界面重绘,
-    /// 而绝大多数检查什么都没变
     private func usageHistoryReady(last: Double?) {
         lastUsageSample = last
         usageHistoryLoaded = true
@@ -122,6 +119,9 @@ final class DiskMonitor: ObservableObject {
         Task.detached(priority: .utility) { UsageHistory.record(s) }
     }
 
+    /// 检查一次;设置改变后也会马上调用。
+    /// 所有 @Published 属性都只在值变了的时候才赋值:赋值就会让所有观察它的界面重绘,
+    /// 而绝大多数检查什么都没变
     func check() {
         let now = VolumeUsage.read()
         if usage != now { usage = now }

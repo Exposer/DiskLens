@@ -141,6 +141,12 @@ enum LastOpened {
         return (v as AnyObject) as? Date
     }
 
+    /// 这次要去查的路径:还没缓存、也不在查询中的。去重靠它:查询要几秒,期间每次刷新(搜索框每敲一个字都会刷新)
+    /// 都会重新算候选,不排除“正在查”的就会叠起一轮又一轮重复的 Spotlight 查询
+    static func pathsToFetch(candidates: [String], cached: [String: Date], inFlight: Set<String>) -> [String] {
+        candidates.filter { cached[$0] == nil && !inFlight.contains($0) }
+    }
+
     /// 并行查一批文件;每个路径都有结果,查不到的记成 distantPast(以后不再重复查)
     static func fetch(_ paths: [String]) -> [String: Date] {
         var out = [String: Date](minimumCapacity: paths.count)
@@ -171,31 +177,27 @@ extension ViewModel {
             return
         }
         let cands = q.candidates(in: cur)
-        let missing = cands.map { $0.node.url.path }.filter { lastOpenedCache[$0] == nil }
+        let missing = LastOpened.pathsToFetch(candidates: cands.map { $0.node.url.path },
+                                              cached: lastOpenedCache, inFlight: lastOpenedInFlight)
         q.lastOpened = lastOpenedCache
         bigFiles = q.finish(cands)           // 先用已有的数据显示,没查到的暂时按修改时间
-        if missing.isEmpty {
-            bigLoadingUsage = false
-        } else {
-            fetchLastOpened(missing)
-        }
+        if !missing.isEmpty { fetchLastOpened(missing) }
+        bigLoadingUsage = !lastOpenedInFlight.isEmpty
     }
 
-    /// 在后台向 Spotlight 查这些文件的最后打开时间,查完再刷新一次
+    /// 在后台向 Spotlight 查这些文件的最后打开时间,查完再刷新一次。
+    /// 已经在查的路径记在 lastOpenedInFlight 里,之后的刷新(比如搜索框每敲一个字)不会再重复去查
     private func fetchLastOpened(_ paths: [String]) {
-        usageFetchToken += 1
-        let token = usageFetchToken
-        bigLoadingUsage = true
+        lastOpenedInFlight.formUnion(paths)
         Task.detached(priority: .utility) { [weak self] in
             let result = await runBlocking(qos: .utility) { LastOpened.fetch(paths) }
-            await self?.finishLastOpened(result, token: token)
+            await self?.finishLastOpened(result, paths: paths)
         }
     }
 
-    private func finishLastOpened(_ result: [String: Date], token: Int) {
-        lastOpenedCache.merge(result) { _, new in new }      // 过期的一轮查到的结果也有用,照样留下
-        guard token == usageFetchToken else { return }
-        bigLoadingUsage = false
+    private func finishLastOpened(_ result: [String: Date], paths: [String]) {
+        lastOpenedCache.merge(result) { _, new in new }      // 开始新扫描后才到的结果也有用(按路径记的),照样留下
+        lastOpenedInFlight.subtract(paths)
         refreshBigFiles()
     }
 

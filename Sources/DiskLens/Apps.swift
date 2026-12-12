@@ -33,7 +33,7 @@ enum LeftoverKind: String, Sendable {
 struct Leftover: Identifiable, Sendable {
     let url: URL
     let kind: LeftoverKind
-    let byName: Bool          // true = 只是名字对得上,不是 bundle id,需要用户核对
+    let byName: Bool          // true = 只是名字对得上、或 bundle id 只是部分匹配,需要用户核对
     var isDir = true
     var size: Int64 = 0
     var id: String { url.path }
@@ -68,16 +68,34 @@ enum AppLeftovers {
             && !genericNames.contains(name.lowercased())
     }
 
-    /// ~/Library/Group Containers 下的条目是否属于这个应用:`group.<id>`、`<团队ID>.<id>` 或正好是 `<id>`
-    static func groupContainerMatches(_ entry: String, bundleID: String) -> Bool {
-        entry == bundleID || entry.hasSuffix("." + bundleID)
+    /// 一个条目和 bundle id 的匹配程度
+    enum MatchStrength: Equatable {
+        case none
+        case exact      // 一定是这个应用的:默认勾选
+        case partial    // 看起来相关但不能确定(比如兄弟应用 com.foo.App.canary):标成“请核对”,默认不勾选
     }
 
-    /// ~/Library/LaunchAgents 下的 plist 是否属于这个应用:`<id>.plist` 或 `<id>.<后缀>.plist`
-    static func launchAgentMatches(_ entry: String, bundleID: String) -> Bool {
-        guard entry.hasSuffix(".plist") else { return false }
+    /// 苹果的团队 ID:10 位大写字母 / 数字
+    private static func isTeamID(_ s: Substring) -> Bool {
+        s.count == 10 && s.allSatisfy { ($0.isASCII && $0.isUppercase) || $0.isNumber }
+    }
+
+    /// ~/Library/Group Containers 下的条目:`<id>`、`group.<id>`、`<团队ID>.<id>` 是精确匹配;
+    /// 其它以 `.<id>` 结尾的只算部分匹配(可能是别的应用的 id 恰好以它结尾)
+    static func groupContainerStrength(_ entry: String, bundleID: String) -> MatchStrength {
+        if entry == bundleID || entry == "group." + bundleID { return .exact }
+        let suffix = "." + bundleID
+        guard entry.hasSuffix(suffix) else { return .none }
+        return isTeamID(entry.dropLast(suffix.count)) ? .exact : .partial
+    }
+
+    /// ~/Library/LaunchAgents 下的 plist:`<id>.plist` 精确;`<id>.<后缀>.plist` 可能是兄弟应用
+    /// (com.google.Chrome.canary 就以 com.google.Chrome 开头),只算部分匹配
+    static func launchAgentStrength(_ entry: String, bundleID: String) -> MatchStrength {
+        guard entry.hasSuffix(".plist") else { return .none }
         let stem = String(entry.dropLast(".plist".count))
-        return stem == bundleID || stem.hasPrefix(bundleID + ".")
+        if stem == bundleID { return .exact }
+        return stem.hasPrefix(bundleID + ".") ? .partial : .none
     }
 
     /// 在 `home` 下按固定位置找一个应用的残留。`exists` 和两份目录列表由调用方传入,所以这里不碰磁盘,可以单元测试。
@@ -104,11 +122,14 @@ enum AppLeftovers {
         add("Cookies/\(bundleID).binarycookies", .cookies, byName: false)
         add("Application Scripts/\(bundleID)", .scripts, byName: false)
         add("Logs/\(bundleID)", .logs, byName: false)
-        for g in groupContainers where groupContainerMatches(g, bundleID: bundleID) {
-            add("Group Containers/\(g)", .groupContainer, byName: false)
+        // 部分匹配和按名字匹配一样标记,让用户核对、默认不勾选
+        for g in groupContainers {
+            let m = groupContainerStrength(g, bundleID: bundleID)
+            if m != .none { add("Group Containers/\(g)", .groupContainer, byName: m == .partial) }
         }
-        for l in launchAgents where launchAgentMatches(l, bundleID: bundleID) {
-            add("LaunchAgents/\(l)", .launchAgent, byName: false)
+        for l in launchAgents {
+            let m = launchAgentStrength(l, bundleID: bundleID)
+            if m != .none { add("LaunchAgents/\(l)", .launchAgent, byName: m == .partial) }
         }
         // 按名字:只看三个最常见的位置,而且标成“按名称匹配”
         for name in names where isUsableName(name) {
@@ -165,6 +186,7 @@ enum AppLeftovers {
         let agents = entries(of: lib.appendingPathComponent("LaunchAgents"))
 
         var apps: [InstalledApp] = []
+        var claimed = Set<String>()       // 已经分配过残留的 bundle id
         for b in bundles {
             let info = Bundle(url: b)?.infoDictionary ?? [:]
             let id = info["CFBundleIdentifier"] as? String ?? ""
@@ -176,6 +198,9 @@ enum AppLeftovers {
             var left = find(bundleID: id, names: names, home: home, groupContainers: groups,
                             launchAgents: agents, exists: { fm.fileExists(atPath: $0.path) })
             for i in left.indices { left[i].isDir = isDirectory(left[i].url) }
+            // 同一个应用装了两份(/Applications 和 ~/Applications)时,它们共用同一批残留:只算在第一份上,
+            // 否则两份都带着同样的路径,勾选状态互相串、收集时也会重复
+            if !id.isEmpty, !claimed.insert(id).inserted { left = [] }
             apps.append(InstalledApp(url: b, name: stem, names: names, bundleID: id, leftovers: left))
         }
         return apps.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
@@ -298,8 +323,8 @@ struct AppListView: View {
                         }
                     }
                 }
-                Text(tr("只列出 /Applications 和 ~/Applications 里的应用。残留按 bundle id 精确匹配;按名称匹配的默认不勾选,请核对后再放进收集器。苹果自带应用不查找残留。",
-                        "Lists apps in /Applications and ~/Applications. Leftovers are matched by exact bundle id; name-only matches start unchecked, so review them before adding. Apple's own apps are not searched for leftovers."))
+                Text(tr("只列出 /Applications 和 ~/Applications 里的应用。残留按 bundle id 精确匹配;按名称匹配和只部分匹配的默认不勾选,请核对后再放进收集器。苹果自带应用不查找残留。",
+                        "Lists apps in /Applications and ~/Applications. Leftovers are matched by exact bundle id; name-only and partial matches start unchecked, so review them before adding. Apple's own apps are not searched for leftovers."))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .padding(6)
@@ -390,7 +415,7 @@ struct AppListView: View {
                 HStack(spacing: 6) {
                     Text(title).font(.callout).lineLimit(1)
                     if byName {
-                        Text(tr("按名称匹配,请核对", "Name match — please verify"))
+                        Text(tr("匹配不够精确,请核对", "Partial match — please verify"))
                             .font(.caption2)
                             .padding(.horizontal, 6).padding(.vertical, 1)
                             .background(Capsule().fill(appWarn.opacity(0.2)))

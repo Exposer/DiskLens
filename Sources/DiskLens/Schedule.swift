@@ -79,6 +79,8 @@ extension ViewModel {
     func notifyScheduledScanFinished() {
         guard scheduledScanRunning else { return }
         scheduledScanRunning = false
+        // 窗口一直隐藏时,新扫描出来的整棵树不能一直占着内存:重新开始释放计时(窗口可见时计时到点也不会释放)
+        AppDelegate.shared?.scheduleTrim()
         guard !NSApplication.shared.isActive, let root else { return }
         var body = tr("\(root.displayName) 共 \(formatSize(root.size))",
                       "\(root.displayName): \(formatSize(root.size)) in total")

@@ -515,16 +515,37 @@ final class DiskLensTests: XCTestCase {
         XCTAssertTrue(found.allSatisfy { $0.byName }, "只按名字对上的必须标记,让用户核对")
     }
 
-    func testGroupContainerAndLaunchAgentRules() {
-        XCTAssertTrue(AppLeftovers.groupContainerMatches("group.com.foo.bar", bundleID: "com.foo.bar"))
-        XCTAssertTrue(AppLeftovers.groupContainerMatches("ABCDE12345.com.foo.bar", bundleID: "com.foo.bar"))
-        XCTAssertTrue(AppLeftovers.groupContainerMatches("com.foo.bar", bundleID: "com.foo.bar"))
-        XCTAssertFalse(AppLeftovers.groupContainerMatches("group.com.foo.barista", bundleID: "com.foo.bar"))
-        XCTAssertFalse(AppLeftovers.groupContainerMatches("group.com.other", bundleID: "com.foo.bar"))
-        XCTAssertTrue(AppLeftovers.launchAgentMatches("com.foo.bar.plist", bundleID: "com.foo.bar"))
-        XCTAssertTrue(AppLeftovers.launchAgentMatches("com.foo.bar.helper.plist", bundleID: "com.foo.bar"))
-        XCTAssertFalse(AppLeftovers.launchAgentMatches("com.foo.barista.plist", bundleID: "com.foo.bar"))
-        XCTAssertFalse(AppLeftovers.launchAgentMatches("com.foo.bar.txt", bundleID: "com.foo.bar"))
+    func testGroupContainerAndLaunchAgentStrength() {
+        // 精确:<id>、group.<id>、<团队ID>.<id>
+        XCTAssertEqual(AppLeftovers.groupContainerStrength("group.com.foo.bar", bundleID: "com.foo.bar"), .exact)
+        XCTAssertEqual(AppLeftovers.groupContainerStrength("ABCDE12345.com.foo.bar", bundleID: "com.foo.bar"), .exact)
+        XCTAssertEqual(AppLeftovers.groupContainerStrength("com.foo.bar", bundleID: "com.foo.bar"), .exact)
+        // 以 .<id> 结尾但前缀不是团队 ID:可能是别的应用,只算部分匹配
+        XCTAssertEqual(AppLeftovers.groupContainerStrength("someprefix.com.foo.bar", bundleID: "com.foo.bar"), .partial)
+        XCTAssertEqual(AppLeftovers.groupContainerStrength("group.com.foo.barista", bundleID: "com.foo.bar"), .none)
+        XCTAssertEqual(AppLeftovers.groupContainerStrength("group.com.other", bundleID: "com.foo.bar"), .none)
+        XCTAssertEqual(AppLeftovers.launchAgentStrength("com.foo.bar.plist", bundleID: "com.foo.bar"), .exact)
+        XCTAssertEqual(AppLeftovers.launchAgentStrength("com.foo.bar.helper.plist", bundleID: "com.foo.bar"), .partial)
+        XCTAssertEqual(AppLeftovers.launchAgentStrength("com.foo.barista.plist", bundleID: "com.foo.bar"), .none)
+        XCTAssertEqual(AppLeftovers.launchAgentStrength("com.foo.bar.txt", bundleID: "com.foo.bar"), .none)
+    }
+
+    /// 回归:卸载 Chrome 不能默认勾上兄弟应用 Canary 的登录项和共享容器
+    func testSiblingAppLeftoversAreFlaggedNotAutoChecked() {
+        let present: Set<String> = [lib("LaunchAgents/com.google.Chrome.plist"),
+                                    lib("LaunchAgents/com.google.Chrome.canary.plist"),
+                                    lib("Group Containers/ABCDE12345.com.google.Chrome"),
+                                    lib("Group Containers/other.com.google.Chrome")]
+        let found = AppLeftovers.find(
+            bundleID: "com.google.Chrome", names: [], home: home,
+            groupContainers: ["ABCDE12345.com.google.Chrome", "other.com.google.Chrome"],
+            launchAgents: ["com.google.Chrome.plist", "com.google.Chrome.canary.plist"],
+            exists: { present.contains($0.path) })
+        let byPath = Dictionary(uniqueKeysWithValues: found.map { ($0.url.path, $0.byName) })
+        XCTAssertEqual(byPath[lib("LaunchAgents/com.google.Chrome.plist")], false)
+        XCTAssertEqual(byPath[lib("Group Containers/ABCDE12345.com.google.Chrome")], false)
+        XCTAssertEqual(byPath[lib("LaunchAgents/com.google.Chrome.canary.plist")], true, "兄弟应用的登录项必须标成“请核对”")
+        XCTAssertEqual(byPath[lib("Group Containers/other.com.google.Chrome")], true)
     }
 
     @MainActor func testDefaultCheckedExcludesNameMatches() {
@@ -705,6 +726,37 @@ final class DiskLensTests: XCTestCase {
         XCTAssertNil(FolderOpening.firstFolder(in: [file]))
         XCTAssertNil(FolderOpening.firstFolder(in: []))
         XCTAssertNil(FolderOpening.firstFolder(in: [URL(fileURLWithPath: "/nonexistent/dl-open")]))
+    }
+
+    // MARK: 审查修复:进程树 / 重复查询
+
+    func testProcessTableParsingAndDescendants() {
+        let table = ProcessTree.parse("  1     0\n 10     1\n 20    10\n 21    10\n 30    20\n 99     1\nbad line\n")
+        XCTAssertEqual(table[20], 10)
+        XCTAssertEqual(ProcessTree.descendants(of: 10, in: table), [20, 21, 30], "孩子、孙子都要找到,近的在前")
+        XCTAssertEqual(ProcessTree.descendants(of: 99, in: table), [])
+        XCTAssertEqual(ProcessTree.descendants(of: 12345, in: table), [])
+    }
+
+    /// 回归:停止必须连子进程一起结束,而且不能卡在读输出管道上。
+    /// 以前只给 zsh 发信号:忽略终止信号的子进程(这里是后台的 sleep)继续活着、握着输出管道,run 一直返回不了
+    func testCancelDoesNotHangOnChildProcessesHoldingThePipe() throws {
+        let script = FileManager.default.temporaryDirectory.appendingPathComponent("dl-cancel-\(UUID().uuidString).sh")
+        try "#!/bin/sh\n( trap '' TERM; sleep 30 ) &\nwait\n".write(to: script, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: script) }
+        let handle = ShellRunner.Handle()
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.6) { handle.cancel() }
+        let t0 = Date()
+        let code = ShellRunner.run("sh '\(script.path)'", handle: handle) { _ in }
+        XCTAssertEqual(code, -2)
+        XCTAssertLessThan(Date().timeIntervalSince(t0), 8, "不能等到 sleep 30 自己结束")
+    }
+
+    func testLastOpenedFetchSkipsCachedAndInFlightPaths() {
+        let cached: [String: Date] = ["/a": Date()]
+        let todo = LastOpened.pathsToFetch(candidates: ["/a", "/b", "/c"], cached: cached, inFlight: ["/b"])
+        XCTAssertEqual(todo, ["/c"], "已缓存的和正在查的都不能再查")
+        XCTAssertEqual(LastOpened.pathsToFetch(candidates: ["/b"], cached: [:], inFlight: ["/b"]), [])
     }
 
     /// 回归:目录的 getattrlistbulk 记录比文件记录短(没有链接数 / 占用大小),

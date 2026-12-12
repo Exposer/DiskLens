@@ -30,7 +30,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// 窗口隐藏多久后释放扫描结果的内存
     private static let trimDelay: TimeInterval = 180
 
-    private func scheduleTrim() {
+    /// 窗口隐藏 / 关闭后开始计时,到点释放扫描树的内存(窗口期间又显示了就不释放)。
+    /// 定时扫描在窗口隐藏时完成,也要调用它:关窗口时那次计时早就过期了
+    func scheduleTrim() {
         trimTimer?.invalidate()
         let t = Timer.scheduledTimer(withTimeInterval: Self.trimDelay, repeats: false) { [weak self] _ in
             Task { @MainActor in
