@@ -246,7 +246,7 @@ extension ViewModel {
         appsLoading = true
         Task.detached(priority: .utility) { [weak self] in
             let listed = await runBlocking(qos: .utility) { AppLeftovers.installedApps() }
-            await self?.finishListingApps(listed)
+            _ = await self?.finishListingApps(listed)
             let sized = await runBlocking(qos: .utility) { AppLeftovers.measure(listed) }
             await self?.finishSizingApps(sized)
         }

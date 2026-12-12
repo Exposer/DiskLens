@@ -1050,7 +1050,7 @@ final class ViewModel: ObservableObject {
         dragging = nil
         topFiles = []; bigFiles = []; extStats = []; extHighlight = [:]
         // 查重结果存的是节点引用,和扫描树一起失效:留下会让「按大小保留」按已不存在的树去移文件
-        dupState = .idle; dupStatus = nil; dupGroups = []
+        dupState = .idle; dupStatus = ""; dupGroups = []
         scanner = nil          // 连同它保存的扩展名总表一起释放
         current = nil          // 触发 rebuild():环形图分段清空
         retireRoot()
