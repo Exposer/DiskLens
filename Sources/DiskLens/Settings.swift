@@ -171,10 +171,21 @@ private enum FormatterCache {
     private static var dates: [String: DateFormatter] = [:]
     private static var relatives: [String: RelativeDateTimeFormatter] = [:]
 
-    /// DateFormatter 本身不是线程安全的:取用和格式化都在同一把锁里
-    static func date() -> DateFormatter {
+    /// DateFormatter 本身不是线程安全的:取用和格式化必须在同一把锁里完成再返回字符串。
+    /// 以前先解锁把 formatter 交出去,两个线程会同时对同一个实例调用 string(from:)。
+    static func string(from date: Date) -> String {
         let loc = Prefs.language.locale
         lock.lock(); defer { lock.unlock() }
+        return dateFormatter(loc).string(from: date)
+    }
+
+    static func relativeString(for date: Date, relativeTo now: Date) -> String {
+        let loc = Prefs.language.locale
+        lock.lock(); defer { lock.unlock() }
+        return relativeFormatter(loc).localizedString(for: date, relativeTo: now)
+    }
+
+    private static func dateFormatter(_ loc: Locale) -> DateFormatter {
         if let f = dates[loc.identifier] { return f }
         let f = DateFormatter()
         f.locale = loc
@@ -184,9 +195,7 @@ private enum FormatterCache {
         return f
     }
 
-    static func relative() -> RelativeDateTimeFormatter {
-        let loc = Prefs.language.locale
-        lock.lock(); defer { lock.unlock() }
+    private static func relativeFormatter(_ loc: Locale) -> RelativeDateTimeFormatter {
         if let f = relatives[loc.identifier] { return f }
         let f = RelativeDateTimeFormatter()
         f.locale = loc
@@ -196,15 +205,11 @@ private enum FormatterCache {
 }
 
 func formatDate(_ d: Date) -> String {
-    let f = FormatterCache.date()
-    FormatterCache.lock.lock(); defer { FormatterCache.lock.unlock() }
-    return f.string(from: d)
+    FormatterCache.string(from: d)
 }
 
 func relativeDate(_ d: Date) -> String {
-    let f = FormatterCache.relative()
-    FormatterCache.lock.lock(); defer { FormatterCache.lock.unlock() }
-    return f.localizedString(for: d, relativeTo: Date())
+    FormatterCache.relativeString(for: d, relativeTo: Date())
 }
 
 extension Node {

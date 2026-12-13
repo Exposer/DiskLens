@@ -23,8 +23,8 @@ struct VolumeUsage: Equatable {
               let raw = v.volumeAvailableCapacity,
               let important = v.volumeAvailableCapacityForImportantUsage else { return nil }
         let t = Int64(total)
-        let free = Int64(raw)
-        let purgeable = max(0, important - free)
+        let free = min(max(0, Int64(raw)), t)
+        let purgeable = min(max(0, Int64(important) - free), max(0, t - free))
         let used = max(0, t - free - purgeable)
         return VolumeUsage(total: t, used: used, purgeable: purgeable, free: free)
     }

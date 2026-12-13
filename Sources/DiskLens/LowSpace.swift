@@ -114,9 +114,21 @@ final class DiskMonitor: ObservableObject {
         let now = Date()
         guard usageHistoryLoaded,
               UsageHistory.shouldRecord(last: lastUsageSample, now: now.timeIntervalSince1970) else { return }
-        lastUsageSample = now.timeIntervalSince1970
+        let previous = lastUsageSample
+        let stamp = now.timeIntervalSince1970
+        lastUsageSample = stamp
         let s = UsageSample(date: now, usage: u)
-        Task.detached(priority: .utility) { UsageHistory.record(s) }
+        Task.detached(priority: .utility) { [weak self] in
+            let ok = UsageHistory.record(s)
+            if !ok {
+                await self?.revertUsageSample(stamp: stamp, previous: previous)
+            }
+        }
+    }
+
+    /// 写盘失败时把“已记录”退回去,下一轮检查会重试;期间如果又记成功了一个更新的点,就不要覆盖它
+    private func revertUsageSample(stamp: Double, previous: Double?) {
+        if lastUsageSample == stamp { lastUsageSample = previous }
     }
 
     /// 检查一次;设置改变后也会马上调用。

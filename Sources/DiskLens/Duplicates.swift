@@ -56,6 +56,21 @@ enum DupFinder {
     private static let systemRoots: Set<String> = ["/System", "/Library", "/usr", "/opt", "/bin", "/sbin",
                                                     "/etc", "/var", "/private", "/cores", "/Applications"]
 
+    /// 从 "/" 枚举时,firmlink 目录有时会以 `/System/Volumes/Data/...` 的形式出现,
+    /// 和上面的名单对不上,系统目录就不会被跳过。比较前先剥掉这个前缀。
+    static func canonicalVolumePath(_ path: String) -> String {
+        let prefix = "/System/Volumes/Data"
+        if path == prefix { return "/" }
+        if path.hasPrefix(prefix + "/") { return String(path.dropFirst(prefix.count)) }
+        return path
+    }
+
+    /// 这条路径是不是整盘查找时要跳过的系统目录(两种写法都认)
+    static func isBlockedSystemRoot(_ path: String) -> Bool {
+        let canon = canonicalVolumePath(path)
+        return systemRoots.contains(path) || systemRoots.contains(canon)
+    }
+
     static func shouldSkipRoot(_ root: URL) -> Bool {
         let root = root.standardizedFileURL
         let library = FileManager.default.homeDirectoryForCurrentUser
@@ -102,8 +117,11 @@ enum DupFinder {
                 }
                 if v.isDirectory == true {
                     let p = u.standardizedFileURL.path
-                    if skipNames.contains(u.lastPathComponent) || p == libraryPath || systemRoots.contains(p)
-                        || DiskScanner.isSkippedPath(p) || blockedMounts.contains(p) {
+                    let canon = canonicalVolumePath(p)
+                    if skipNames.contains(u.lastPathComponent) || p == libraryPath || canon == libraryPath
+                        || isBlockedSystemRoot(p)
+                        || DiskScanner.isSkippedPath(p) || DiskScanner.isSkippedPath(canon)
+                        || blockedMounts.contains(p) || blockedMounts.contains(canon) {
                         en.skipDescendants()
                     }
                     return

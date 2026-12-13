@@ -70,7 +70,8 @@ extension ViewModel {
         let schedule = Prefs.scanSchedule
         guard schedule.isDue(last: Prefs.lastScheduledScan, now: now), canRunScheduledScan,
               FileManager.default.fileExists(atPath: target.path) else { return }
-        Prefs.lastScheduledScan = now
+        // 时间戳要等这次扫描真正结束再写(见 notifyScheduledScanFinished)。
+        // 写在开头的话,扫描还没跑完就被手动扫描取代,这一天/这一周就不会再试。
         scan(target)
         scheduledScanRunning = true      // 必须在 scan() 之后设置:scan() 开头会把它清掉(手动扫描不发通知)
     }
@@ -79,6 +80,7 @@ extension ViewModel {
     func notifyScheduledScanFinished() {
         guard scheduledScanRunning else { return }
         scheduledScanRunning = false
+        Prefs.lastScheduledScan = Date()
         // 窗口一直隐藏时,新扫描出来的整棵树不能一直占着内存:重新开始释放计时(窗口可见时计时到点也不会释放)
         AppDelegate.shared?.scheduleTrim()
         guard !NSApplication.shared.isActive, let root else { return }

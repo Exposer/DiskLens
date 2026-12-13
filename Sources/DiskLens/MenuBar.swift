@@ -9,6 +9,7 @@ import ServiceManagement
 /// 菜单栏上用的短格式大小,例如 38 GB / 1.2 TB。
 /// 小于 1 GB 时以前会显示成 "0 GB"(0.4 GB 四舍五入也是 0),现在改用 MB / KB
 func compactSize(_ bytes: Int64) -> String {
+    if bytes <= 0 { return "0 KB" }
     let b = Double(bytes)
     // 999.5 GB 起显示 "1.0 TB",不是 "1000 GB"(和下面 MB → GB 的进位同理)
     if b >= 999.5e9 { return String(format: "%.1f TB", b / 1e12) }
@@ -117,7 +118,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let urls = pboard.readObjects(forClasses: [NSURL.self],
                                       options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
         guard FolderOpening.firstFolder(in: urls) != nil else {
-            error.pointee = "DiskLens can only scan folders." as NSString
+            error.pointee = tr("DiskLens 只能扫描文件夹。", "DiskLens can only scan folders.") as NSString
             return
         }
         openFolders(urls)

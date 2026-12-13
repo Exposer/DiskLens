@@ -316,9 +316,15 @@ extension ViewModel {
                 let lock = NSLock()
                 DispatchQueue.concurrentPerform(iterations: defs.count) { i in
                     let url = home.appendingPathComponent(defs[i].path)
-                    // 和被移走的路径没有重叠、而且上次量过:大小不会变,不用再遍历一遍
+                    let resolved = url.resolvingSymlinksInPath()
+                    // 和被移走的路径没有重叠、而且上次量过:大小不会变,不用再遍历一遍。
+                    // 两边都解析符号链接:Yarn、pnpm 这类目录经常是指向别处的链接,
+                    // 收集器里的路径已经是解析后的,不对齐就会沿用清理前的旧大小。
                     let unaffected = changed.map { list in
-                        !list.contains { urlIsInside($0, of: url) || urlIsInside(url, of: $0) }
+                        !list.contains {
+                            let c = $0.resolvingSymlinksInPath()
+                            return urlIsInside(c, of: resolved) || urlIsInside(resolved, of: c)
+                        }
                     } ?? false
                     let size: Int64
                     if unaffected, let old = previous.first(where: { $0.id == defs[i].id }) {

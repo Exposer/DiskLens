@@ -247,6 +247,7 @@ final class DiskScanner: @unchecked Sendable {
         // 目录并行扫描,充分利用多核;文件直接处理
         let group = DispatchGroup()
         for (i, e) in entries.enumerated() {
+            if isCancelled { break }
             if e.isDir {
                 group.enter()
                 DispatchQueue.global(qos: .userInitiated).async {
@@ -434,6 +435,21 @@ final class DiskScanner: @unchecked Sendable {
         scanSemaphore.signal()
         let pending = Pending(lv.dirs.count)
         for (i, e) in lv.dirs.enumerated() {
+            if isCancelled {
+                // 还没派发的子目录不再入队。停止之后如果仍为每个子目录建一个空节点,
+                // 既拖住收尾(要等这些空任务跑完),也会把 0 字节目录折进「小文件」。
+                // 计数在同一把锁里减掉,减到 0 的那一方负责收尾,不会和已派发的子任务各收一次。
+                pending.lock.lock()
+                pending.remaining -= (lv.dirs.count - i)
+                let last = pending.remaining == 0
+                let subs = pending.subs
+                pending.lock.unlock()
+                if last {
+                    self.complete(node, lv, subs: subs)
+                    done(node)
+                }
+                return
+            }
             DispatchQueue.global(qos: .userInitiated).async {
                 self.buildAsync(e.url, inApp: lv.inApp, depth: depth + 1) { child in
                     pending.lock.lock()
@@ -745,7 +761,11 @@ struct RingGeometry {
 final class ViewModel: ObservableObject {
     @Published var root: Node?
     @Published var current: Node? {
-        didSet { rebuild(); startReveal(); refreshTopFiles(); refreshBigFiles(); refreshExtStats() }
+        didSet {
+            rebuild()
+            if animateCurrentChange { startReveal() }
+            refreshTopFiles(); refreshBigFiles(); refreshExtStats()
+        }
     }
     @Published var viewMode: ViewMode = .folders {
         didSet {
@@ -889,6 +909,8 @@ final class ViewModel: ObservableObject {
     var collectorFrame: CGRect = .zero
     var revealStart = Date()
     private var revealToken = 0
+    /// 清理后退回上级时不要重放环形图展开动画(那是进入目录 / 扫描完成才该有的)
+    private var animateCurrentChange = true
 
     private(set) var segments: [Segment] = []
     /// 每次重算 segments 加一,环形图据此判断缓存的扇形路径是否还有效
@@ -906,8 +928,8 @@ final class ViewModel: ObservableObject {
     var trail: [Node] {
         var out: [Node] = []
         var n = current
-        while let x = n { out.insert(x, at: 0); n = x.parent }
-        return out
+        while let x = n { out.append(x); n = x.parent }
+        return Array(out.reversed())
     }
 
     func scan(_ url: URL) {
@@ -995,7 +1017,16 @@ final class ViewModel: ObservableObject {
         }
         scanDelta = previous.map { ScanDelta(prevDate: $0.date, prevSize: $0.size, newSize: result.size) }
         scanning = false
-        if candidate.wasCancelled { scheduledScanRunning = false } else { notifyScheduledScanFinished() }
+        if candidate.wasCancelled {
+            // 用户按了停止:这一轮定时扫描算试过了,不要过几分钟又自动开始。
+            // 还没跑到这里就被另一次扫描取代的,scheduledScanRunning 已经是 false,不记时间,之后还会再试。
+            if scheduledScanRunning {
+                scheduledScanRunning = false
+                Prefs.lastScheduledScan = Date()
+            }
+        } else {
+            notifyScheduledScanFinished()
+        }
         return cacheGeneration
     }
 
@@ -1258,7 +1289,9 @@ final class ViewModel: ObservableObject {
             }
         }
         hovered = nil
+        animateCurrentChange = false
         recoverCurrent()
+        animateCurrentChange = true
         rebuild()
         refreshTopFiles()
         saveCache()

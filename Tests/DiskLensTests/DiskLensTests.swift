@@ -180,6 +180,8 @@ final class DiskLensTests: XCTestCase {
         XCTAssertEqual(compactSize(0), "0 KB")
         XCTAssertEqual(compactSize(999_600_000_000), "1.0 TB") // 不能显示 "1000 GB"
         XCTAssertEqual(compactSize(999_400_000_000), "999 GB")
+        XCTAssertEqual(compactSize(-1), "0 KB")
+        XCTAssertEqual(compactSize(-5_000_000_000), "0 KB")
     }
 
     /// 停止查重后,查找线程晚到的进度不能把「正在停止…」盖掉
@@ -610,6 +612,10 @@ final class DiskLensTests: XCTestCase {
         XCTAssertEqual(c?.used, 40)
         XCTAssertEqual(c?.available, -40, "free 100→60,purgeable 不变")
         XCTAssertNil(UsageHistory.change([s[0]]), "只有一个点算不出变化")
+        let shuffled = [sample(99 * 86400, used: 340, free: 60), sample(95 * 86400, used: 300)]
+        let ordered = UsageHistory.window(shuffled, range: .week, now: now)
+        XCTAssertEqual(ordered.map { $0.t }, [95 * 86400, 99 * 86400], "时间被回拨后也要按时间升序")
+        XCTAssertEqual(UsageHistory.change(ordered)?.used, 40)
     }
 
     func testScanScheduleDueLogic() {
@@ -912,6 +918,43 @@ final class DiskLensTests: XCTestCase {
         let wrapped = NSError(domain: NSCocoaErrorDomain, code: NSFileReadUnknownError,
                               userInfo: [NSUnderlyingErrorKey: posix(EACCES)])
         XCTAssertEqual(DiskScanner.classifyListError(wrapped), .denied)
+    }
+
+    func testDuplicateSearchRecognizesSystemRootsBehindTheDataVolume() {
+        XCTAssertEqual(DupFinder.canonicalVolumePath("/System/Volumes/Data/Library"), "/Library")
+        XCTAssertEqual(DupFinder.canonicalVolumePath("/Library"), "/Library")
+        XCTAssertEqual(DupFinder.canonicalVolumePath("/System/Volumes/Data"), "/")
+        XCTAssertTrue(DupFinder.isBlockedSystemRoot("/Library"))
+        XCTAssertTrue(DupFinder.isBlockedSystemRoot("/System/Volumes/Data/Library"))
+        XCTAssertTrue(DupFinder.isBlockedSystemRoot("/System/Volumes/Data/usr"))
+        XCTAssertTrue(DupFinder.isBlockedSystemRoot("/Applications"))
+        XCTAssertFalse(DupFinder.isBlockedSystemRoot("/System/Volumes/Data/Users/me"))
+        XCTAssertFalse(DupFinder.isBlockedSystemRoot("/Users/me/Documents"))
+    }
+
+    func testVolumeMenuUsedExcludesPurgeable() {
+        let space = VolumeCatalog.measured(total: 1000, free: 100, important: 400)
+        XCTAssertEqual(space.available, 400)
+        XCTAssertEqual(space.used, 600, "可清除的 300 不算进已用")
+        let missing = VolumeCatalog.measured(total: 1000, free: 100, important: nil)
+        XCTAssertEqual(missing.available, 100)
+        XCTAssertEqual(missing.used, 900)
+        let weird = VolumeCatalog.measured(total: 1000, free: 1200, important: 5000)
+        XCTAssertEqual(weird.available, 1000)
+        XCTAssertEqual(weird.used, 0)
+        XCTAssertEqual(VolumeCatalog.measured(total: 1000, free: -20, important: nil).available, 0)
+    }
+
+    func testShellRunnerKeepsTheTailOfMultiByteOutput() {
+        let box = LockedString()
+        let code = ShellRunner.run(
+            "printf '头'; printf '中%.0s' {1..3000}; printf '尾标END'",
+            handle: ShellRunner.Handle()) { box.append($0) }
+        XCTAssertEqual(code, 0)
+        let v = box.value
+        XCTAssertTrue(v.hasPrefix("头"), v)
+        XCTAssertTrue(v.hasSuffix("尾标END"), v)
+        XCTAssertEqual(v.filter { $0 == "中" }.count, 3000)
     }
 }
 

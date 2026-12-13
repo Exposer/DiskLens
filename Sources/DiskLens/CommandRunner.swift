@@ -147,7 +147,21 @@ enum ShellRunner {
         p.standardError = pipe
         p.standardInput = FileHandle.nullDevice      // 命令想提问时直接读到 EOF,不会一直等
         let chunker = Utf8Chunker()
+        // 处理器在后台队列读管道。进程结束后如果先摘掉它再 readDataToEndOfFile,
+        // 已经派发出去的那一次回调会把最后一块读走,这边就读到空,结尾的输出会丢。
+        // 用门闩保证:要么回调把字节读走,要么由下面的收尾来读,不会两边同时读。
+        let inflight = DispatchGroup()
+        let gate = NSLock()
+        var acceptReads = true
         pipe.fileHandleForReading.readabilityHandler = { h in
+            gate.lock()
+            if !acceptReads {
+                gate.unlock()
+                return
+            }
+            inflight.enter()
+            gate.unlock()
+            defer { inflight.leave() }
             let d = h.availableData
             if d.isEmpty {
                 // 读到 EOF:不摘掉处理器的话,它会在进程退出前一直空转地被反复调用
@@ -158,13 +172,17 @@ enum ShellRunner {
             if !text.isEmpty { onOutput(text) }
         }
         do { try p.run() } catch {
+            gate.lock(); acceptReads = false; gate.unlock()
             pipe.fileHandleForReading.readabilityHandler = nil
+            inflight.wait()
             onOutput("\(error.localizedDescription)\n")
             return -1
         }
         handle.attach(p)
         p.waitUntilExit()
+        gate.lock(); acceptReads = false; gate.unlock()
         pipe.fileHandleForReading.readabilityHandler = nil
+        inflight.wait()
         if handle.cancelled {
             // 已取消:不再等管道读完(万一还有进程握着它,会一直卡住),直接关掉
             try? pipe.fileHandleForReading.close()

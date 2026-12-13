@@ -53,9 +53,19 @@ enum VolumeCatalog {
         }
     }
 
+    /// 菜单里的「已用」要和容量条一致:可清除空间不算已用。
+    /// available 用「重要用途可用」(空闲 + 可清除);读不到时退回空闲。两者都夹在 0…total 里。
+    static func measured(total: Int64, free: Int64, important: Int64?) -> (used: Int64, available: Int64) {
+        let t = max(total, 0)
+        let f = min(max(free, 0), t)
+        let available = min(max(important ?? f, f), t)
+        return (max(0, t - available), available)
+    }
+
     /// 读出当前挂载的、用户看得到的卷。读容量对失联的网络卷可能会卡,所以只在后台调用
     static func list() -> [VolumeInfo] {
         let keys: [URLResourceKey] = [.volumeNameKey, .volumeTotalCapacityKey, .volumeAvailableCapacityKey,
+                                      .volumeAvailableCapacityForImportantUsageKey,
                                       .volumeIsLocalKey, .volumeIsInternalKey, .volumeIsBrowsableKey]
         let urls = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: keys,
                                                          options: [.skipHiddenVolumes]) ?? []
@@ -66,9 +76,12 @@ enum VolumeCatalog {
                   !u.path.hasPrefix("/System/Volumes"), !u.path.hasPrefix("/private") else { continue }
             let kind = classify(isStartup: u.path == "/", isLocal: v.volumeIsLocal ?? true,
                                 isInternal: v.volumeIsInternal ?? false)
+            let total = Int64(v.volumeTotalCapacity ?? 0)
+            let free = Int64(v.volumeAvailableCapacity ?? 0)
+            let important = v.volumeAvailableCapacityForImportantUsage.map { Int64($0) }
+            let space = measured(total: total, free: free, important: important)
             out.append(VolumeInfo(url: u, name: v.volumeName ?? u.lastPathComponent, kind: kind,
-                                  total: Int64(v.volumeTotalCapacity ?? 0),
-                                  available: Int64(v.volumeAvailableCapacity ?? 0)))
+                                  total: total, available: space.available))
         }
         return sorted(out)
     }

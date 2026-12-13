@@ -64,11 +64,17 @@ enum UsageHistory {
         return out
     }
 
-    /// 取最近 `range` 内的点(按时间升序)
+    /// 取最近 `range` 内的点,并按时间升序。
+    /// 系统时间被回拨后,新点会插在数组末尾但时间更早;不排序的话折线和「这段变化了多少」会把首尾接反。
     static func window(_ samples: [UsageSample], range: TrendRange, now: Date = Date()) -> [UsageSample] {
-        guard let d = range.days else { return samples }
-        let cutoff = now.timeIntervalSince1970 - Double(d) * 86400
-        return samples.filter { $0.t >= cutoff }
+        let filtered: [UsageSample]
+        if let d = range.days {
+            let cutoff = now.timeIntervalSince1970 - Double(d) * 86400
+            filtered = samples.filter { $0.t >= cutoff }
+        } else {
+            filtered = samples
+        }
+        return filtered.sorted { $0.t < $1.t }
     }
 
     /// 这一段的变化:已用空间和可用空间各多了 / 少了多少(需要至少两个点)
@@ -93,13 +99,19 @@ enum UsageHistory {
         return arr.sorted { $0.t < $1.t }
     }
 
-    /// 读出、追加、写回(整个过程加锁;文件很小)
-    static func record(_ s: UsageSample) {
+    /// 读出、追加、写回(整个过程加锁;文件很小)。写盘失败返回 false,调用方可以重试。
+    @discardableResult
+    static func record(_ s: UsageSample) -> Bool {
         lock.lock(); defer { lock.unlock() }
         let next = appending(s, to: loadUnlocked())
-        guard let data = try? JSONEncoder().encode(next) else { return }
-        try? FileManager.default.createDirectory(at: ScanStore.directory, withIntermediateDirectories: true)
-        try? data.write(to: fileURL, options: .atomic)
+        guard let data = try? JSONEncoder().encode(next) else { return false }
+        do {
+            try FileManager.default.createDirectory(at: ScanStore.directory, withIntermediateDirectories: true)
+            try data.write(to: fileURL, options: .atomic)
+            return true
+        } catch {
+            return false
+        }
     }
 }
 
