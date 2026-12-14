@@ -85,7 +85,7 @@ final class DiskScanner: @unchecked Sendable {
     private struct FileKey: Hashable { let dev: UInt32; let id: UInt64 }
 
     /// 目录里的一个条目。URL 是按需生成的:绝大多数是小文件,根本用不到,省掉几十万次 URL 构造
-    private struct Entry {
+    struct Entry {
         let parent: URL
         let name: String
         let isDir: Bool
@@ -502,19 +502,6 @@ final class DiskScanner: @unchecked Sendable {
             let prefix = dirPath == "/" ? "/" : dirPath + "/"
             var out: [Entry] = []
 
-            // vnode 类型(sys/vnode.h 没有导出到用户态)
-            let vDir: UInt32 = 2, vLnk: UInt32 = 5
-
-            // 一条记录最短也要装下:长度 + 属性集 + 名字引用 + 设备号 + 类型 + 修改时间 + 文件号。
-            // 注意不含链接数 / 占用大小:这两项是文件专属属性,目录的记录里根本没有(实测 / 下的目录记录
-            // 只有 72 字节,比文件记录短 12 字节)。把它们算进下限会把每个目录都当成损坏记录,整盘扫描直接读空。
-            // 记录头里的 recLen 是文件系统给的,不能直接信任:损坏的记录可能为 0(指针不前进会死循环)
-            // 或大到越出缓冲区(会越界读),都必须先校验再解析。
-            let minRecLen = 4 + MemoryLayout<attribute_set_t>.size + MemoryLayout<attrreference_t>.size
-                + 4 + 4 + MemoryLayout<timespec>.size + 8
-            let bufEnd = buf + bufSize
-            var corrupt = false
-
             while true {
                 let n = getattrlistbulk(fd, &al, buf, bufSize, UInt64(FSOPT_PACK_INVAL_ATTRS))
                 if n < 0 {
@@ -528,87 +515,114 @@ final class DiskScanner: @unchecked Sendable {
                     break
                 }
                 if n == 0 { break }
-                var rec = buf
-                recordLoop: for _ in 0..<Int(n) {
-                    guard rec + 4 <= bufEnd else { corrupt = true; break recordLoop }
-                    let recLen = Int(rec.loadUnaligned(as: UInt32.self))
-                    guard recLen >= minRecLen, rec + recLen <= bufEnd else { corrupt = true; break recordLoop }
-                    let recEnd = rec + recLen
-                    var q = rec + 4
-                    let returned = q.loadUnaligned(as: attribute_set_t.self)
-                    q += MemoryLayout<attribute_set_t>.size
-                    defer { rec += recLen }
-
-                    guard returned.commonattr & attrgroup_t(ATTR_CMN_NAME) != 0 else { continue }
-                    let ref = q.loadUnaligned(as: attrreference_t.self)
-                    // 名字偏移是相对这个引用字段本身的:必须落在记录内,而且在记录结束前要有 NUL 结尾,
-                    // 否则 String(cString:) 会一直读到缓冲区外面。
-                    let nameOffset = Int(ref.attr_dataoffset)
-                    guard nameOffset >= 0, nameOffset < recLen else { corrupt = true; break recordLoop }
-                    let namePtr = q + nameOffset
-                    guard namePtr >= rec, namePtr < recEnd else { corrupt = true; break recordLoop }
-                    var p = namePtr
-                    var foundNul = false
-                    while p < recEnd {
-                        if p.load(as: CChar.self) == 0 { foundNul = true; break }
-                        p += 1
-                    }
-                    guard foundNul else { corrupt = true; break recordLoop }
-                    let name = String(cString: namePtr.assumingMemoryBound(to: CChar.self))
-                    q += MemoryLayout<attrreference_t>.size
-
-                    // 用了 FSOPT_PACK_INVAL_ATTRS:请求的每个属性都会占位(文件系统不支持的填默认值),
-                    // 所以指针必须无条件前进;`returned` 只用来判断读到的值是否有效。
-                    // 以前这四项只在“已返回”时才前进:APFS 总会返回所以没事,但在不返回其中某项的文件系统上
-                    //(外接盘的 exFAT、网络卷的 SMB / NFS)后面的字段会整体错位,类型和大小读成垃圾值。
-                    var dev: UInt32 = 0
-                    if returned.commonattr & attrgroup_t(ATTR_CMN_DEVID) != 0 {
-                        dev = q.loadUnaligned(as: UInt32.self)
-                    }
-                    q += 4
-                    var type: UInt32 = 0
-                    if returned.commonattr & attrgroup_t(ATTR_CMN_OBJTYPE) != 0 {
-                        type = q.loadUnaligned(as: UInt32.self)
-                    }
-                    q += 4
-                    var mod: Date?
-                    if returned.commonattr & attrgroup_t(ATTR_CMN_MODTIME) != 0 {
-                        let ts = q.loadUnaligned(as: timespec.self)
-                        mod = Date(timeIntervalSince1970: Double(ts.tv_sec) + Double(ts.tv_nsec) / 1e9)
-                    }
-                    q += MemoryLayout<timespec>.size
-                    var fileID: UInt64 = 0
-                    if returned.commonattr & attrgroup_t(ATTR_CMN_FILEID) != 0 {
-                        fileID = q.loadUnaligned(as: UInt64.self)
-                    }
-                    q += 8
-                    // 文件属性同理:目录没有链接数 / 占用大小,但 4 + 8 字节照样占位
-                    var linkCount: UInt32 = 1
-                    if returned.fileattr & attrgroup_t(ATTR_FILE_LINKCOUNT) != 0 {
-                        linkCount = q.loadUnaligned(as: UInt32.self)
-                    }
-                    q += 4
-                    var alloc: Int64 = 0
-                    if returned.fileattr & attrgroup_t(ATTR_FILE_ALLOCSIZE) != 0 {
-                        alloc = q.loadUnaligned(as: Int64.self)
-                    }
-
-                    if type == vLnk { continue }
-                    if let skip, skip.contains(name) { continue }
-                    let isDir = type == vDir
-                    if isDir, !blockedMounts.isEmpty, blockedMounts.contains(prefix + name) { continue }
-                    var size = isDir ? 0 : alloc
-                    // 硬链接(同一个 inode 的多个名字)只算第一次,否则 pnpm store、Homebrew 等会被重复统计
-                    if !isDir, linkCount > 1, fileID != 0, !countsLink(dev: dev, id: fileID) { size = 0 }
-                    out.append(Entry(parent: url, name: name, isDir: isDir, size: size, mod: mod))
-                }
-                if corrupt {
+                if !parseRecords(buf, records: Int(n), bufSize: bufSize, url: url,
+                                 prefix: prefix, skip: skip, into: &out) {
                     noteListError("\(dirPath): corrupt record (EBADMSG)")
                     break
                 }
             }
             return out
         }
+    }
+
+    /// vnode 类型(sys/vnode.h 没有导出到用户态)
+    private static let vDir: UInt32 = 2, vLnk: UInt32 = 5
+
+    /// 一条记录最短也要装下:长度 + 属性集 + 名字引用 + 设备号 + 类型 + 修改时间 + 文件号。
+    /// 注意不含链接数 / 占用大小:这两项是文件专属属性,目录的记录里根本没有(实测 / 下的目录记录
+    /// 只有 72 字节,比文件记录短 12 字节)。把它们算进下限会把每个目录都当成损坏记录,整盘扫描直接读空。
+    /// 记录头里的 recLen 是文件系统给的,不能直接信任:损坏的记录可能为 0(指针不前进会死循环)
+    /// 或大到越出缓冲区(会越界读),都必须先校验再解析。
+    static let minRecLen = 4 + MemoryLayout<attribute_set_t>.size + MemoryLayout<attrreference_t>.size
+        + 4 + 4 + MemoryLayout<timespec>.size + 8
+
+    /// 解析 getattrlistbulk 返回的一批记录,把条目追加进 `out`。返回 false 表示遇到损坏的记录
+    /// (长度不对、名字没有 NUL 结尾……),由调用方记下列目录错误。
+    /// 从 list() 里拆出来是为了能直接喂手工构造的缓冲区做单元测试(见 parseRecords 的测试)。
+    func parseRecords(_ buf: UnsafeMutableRawPointer, records: Int, bufSize: Int,
+                      url: URL, prefix: String, skip: Set<String>?, into out: inout [Entry]) -> Bool {
+        let bufEnd = buf + bufSize
+        var rec = buf
+        for _ in 0..<records {
+            guard rec + 4 <= bufEnd else { return false }
+            let recLen = Int(rec.loadUnaligned(as: UInt32.self))
+            guard recLen >= Self.minRecLen, rec + recLen <= bufEnd else { return false }
+            let recEnd = rec + recLen
+            // 指针先前进再解析:下面的 continue 分支就不用每个都记得补
+            let recStart = rec
+            rec = recEnd
+            var q = recStart + 4
+            let returned = q.loadUnaligned(as: attribute_set_t.self)
+            q += MemoryLayout<attribute_set_t>.size
+
+            guard returned.commonattr & attrgroup_t(ATTR_CMN_NAME) != 0 else { continue }
+            let ref = q.loadUnaligned(as: attrreference_t.self)
+            // 名字偏移是相对这个引用字段本身的:必须落在记录内,而且在记录结束前要有 NUL 结尾,
+            // 否则 String(cString:) 会一直读到缓冲区外面。
+            let nameOffset = Int(ref.attr_dataoffset)
+            guard nameOffset >= 0, nameOffset < recLen else { return false }
+            let namePtr = q + nameOffset
+            guard namePtr >= recStart, namePtr < recEnd else { return false }
+            var p = namePtr
+            var foundNul = false
+            while p < recEnd {
+                if p.load(as: CChar.self) == 0 { foundNul = true; break }
+                p += 1
+            }
+            guard foundNul else { return false }
+            let name = String(cString: namePtr.assumingMemoryBound(to: CChar.self))
+            q += MemoryLayout<attrreference_t>.size
+
+            // 用了 FSOPT_PACK_INVAL_ATTRS:请求的每个属性都会占位(文件系统不支持的填默认值),
+            // 所以指针必须无条件前进;`returned` 只用来判断读到的值是否有效。
+            // 以前这四项只在“已返回”时才前进:APFS 总会返回所以没事,但在不返回其中某项的文件系统上
+            //(外接盘的 exFAT、网络卷的 SMB / NFS)后面的字段会整体错位,类型和大小读成垃圾值。
+            var dev: UInt32 = 0
+            if returned.commonattr & attrgroup_t(ATTR_CMN_DEVID) != 0 {
+                dev = q.loadUnaligned(as: UInt32.self)
+            }
+            q += 4
+            var type: UInt32 = 0
+            if returned.commonattr & attrgroup_t(ATTR_CMN_OBJTYPE) != 0 {
+                type = q.loadUnaligned(as: UInt32.self)
+            }
+            q += 4
+            var mod: Date?
+            if returned.commonattr & attrgroup_t(ATTR_CMN_MODTIME) != 0 {
+                let ts = q.loadUnaligned(as: timespec.self)
+                mod = Date(timeIntervalSince1970: Double(ts.tv_sec) + Double(ts.tv_nsec) / 1e9)
+            }
+            q += MemoryLayout<timespec>.size
+            var fileID: UInt64 = 0
+            if returned.commonattr & attrgroup_t(ATTR_CMN_FILEID) != 0 {
+                fileID = q.loadUnaligned(as: UInt64.self)
+            }
+            q += 8
+            // 文件属性同理:目录没有链接数 / 占用大小,但 4 + 8 字节照样占位。
+            // 记录短到装不下这两项时(损坏的记录、或不返回文件属性的文件系统)就用默认值:
+            // 以前不检查,q 会直接越过记录结尾读 12 字节——记录恰好贴在缓冲区末尾时,读的就是缓冲区外面了。
+            var linkCount: UInt32 = 1
+            var alloc: Int64 = 0
+            if q + 12 <= recEnd {
+                if returned.fileattr & attrgroup_t(ATTR_FILE_LINKCOUNT) != 0 {
+                    linkCount = q.loadUnaligned(as: UInt32.self)
+                }
+                q += 4
+                if returned.fileattr & attrgroup_t(ATTR_FILE_ALLOCSIZE) != 0 {
+                    alloc = q.loadUnaligned(as: Int64.self)
+                }
+            }
+
+            if type == Self.vLnk { continue }
+            if let skip, skip.contains(name) { continue }
+            let isDir = type == Self.vDir
+            if isDir, !blockedMounts.isEmpty, blockedMounts.contains(prefix + name) { continue }
+            var size = isDir ? 0 : alloc
+            // 硬链接(同一个 inode 的多个名字)只算第一次,否则 pnpm store、Homebrew 等会被重复统计
+            if !isDir, linkCount > 1, fileID != 0, !countsLink(dev: dev, id: fileID) { size = 0 }
+            out.append(Entry(parent: url, name: name, isDir: isDir, size: size, mod: mod))
+        }
+        return true
     }
 
     enum ListErrorKind: Equatable { case denied, missing, other }

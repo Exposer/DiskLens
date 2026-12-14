@@ -956,6 +956,100 @@ final class DiskLensTests: XCTestCase {
         XCTAssertTrue(v.hasSuffix("尾标END"), v)
         XCTAssertEqual(v.filter { $0 == "中" }.count, 3000)
     }
+
+    // MARK: getattrlistbulk 记录解析
+
+    /// 回归:记录末尾的文件属性(链接数 / 占用大小,共 12 字节)以前不检查是否在记录内就直接读。
+    /// 短记录(损坏的、或不返回文件属性的文件系统)又恰好贴在缓冲区末尾时,会从缓冲区外面读 12 字节。
+    /// 现在先检查再读,读不到就用默认值;损坏记录要报出来,不能当成正常条目。
+    func testParseRecordsBoundsFileAttrsAndRejectsCorruptRecords() throws {
+        let scanner = DiskScanner()
+        let url = URL(fileURLWithPath: "/tmp/dl-parse")
+        let prefix = "/tmp/dl-parse/"
+        let common = attrgroup_t(ATTR_CMN_NAME) | attrgroup_t(ATTR_CMN_DEVID) | attrgroup_t(ATTR_CMN_OBJTYPE)
+            | attrgroup_t(ATTR_CMN_MODTIME) | attrgroup_t(ATTR_CMN_FILEID)
+        let fileAttrs = attrgroup_t(ATTR_FILE_LINKCOUNT) | attrgroup_t(ATTR_FILE_ALLOCSIZE)
+
+        /// 手工拼一条记录:recLen(4) + attribute_set_t(20:commonattr / volattr / dirattr / fileattr / forkattr)
+        /// + 名字引用(8) + 设备号(4) + 类型(4) + 修改时间(16) + 文件号(8),
+        /// 可选再带 12 字节文件属性,名字在末尾。缓冲区正好只装下这一条记录
+        func makeBuffer(name: String, type: UInt32, withFileAttrs: Bool, alloc: Int64 = 0) -> [UInt8] {
+            let nameBytes = Array(name.utf8) + [0]
+            let fixed = 64                      // minRecLen:固定字段到文件号结束
+            let nameOff = fixed + (withFileAttrs ? 12 : 0)
+            var b = [UInt8](repeating: 0, count: nameOff + nameBytes.count)
+            func putU32(_ off: Int, _ v: UInt32) {
+                withUnsafeBytes(of: v) { raw in for i in 0..<4 { b[off + i] = raw[i] } }
+            }
+            func putI64(_ off: Int, _ v: Int64) {
+                withUnsafeBytes(of: v) { raw in for i in 0..<8 { b[off + i] = raw[i] } }
+            }
+            putU32(0, UInt32(b.count))                 // recLen
+            putU32(4, common)                          // attribute_set_t.commonattr
+            putU32(16, withFileAttrs ? fileAttrs : 0)  // attribute_set_t.fileattr(结构体内偏移 12)
+            putU32(24, UInt32(bitPattern: Int32(nameOff - 24)))  // 名字偏移相对引用字段本身(rec + 24)
+            putU32(32, 1)                              // 设备号
+            putU32(36, type)                           // vnode 类型:1 = 文件,2 = 目录,5 = 链接
+            if withFileAttrs { putU32(64, 1); putI64(68, alloc) }
+            b.replaceSubrange(nameOff..<b.count, with: nameBytes)
+            return b
+        }
+
+        func parse(_ buf: [UInt8], records: Int = 1, skip: Set<String>? = nil) -> (ok: Bool, entries: [DiskScanner.Entry]) {
+            var out: [DiskScanner.Entry] = []
+            var data = buf
+            let size = data.count
+            let ok = data.withUnsafeMutableBytes { raw in
+                scanner.parseRecords(raw.baseAddress!, records: records, bufSize: size,
+                                     url: url, prefix: prefix, skip: skip, into: &out)
+            }
+            return (ok, out)
+        }
+
+        // 没有文件属性空间的记录、又正好贴在缓冲区末尾:用默认值,不能越界读
+        let short = parse(makeBuffer(name: "x.bin", type: 1, withFileAttrs: false))
+        XCTAssertTrue(short.ok)
+        XCTAssertEqual(short.entries.count, 1)
+        XCTAssertEqual(short.entries[0].name, "x.bin")
+        XCTAssertFalse(short.entries[0].isDir)
+        XCTAssertEqual(short.entries[0].size, 0, "读不到占用大小就按 0 计,不能读缓冲区外面的字节")
+
+        // 完整记录:文件属性照常读到
+        let full = parse(makeBuffer(name: "big.bin", type: 1, withFileAttrs: true, alloc: 12345))
+        XCTAssertTrue(full.ok)
+        XCTAssertEqual(full.entries.first?.size, 12345)
+
+        // 目录记录(同样没有文件属性)
+        let dir = parse(makeBuffer(name: "sub", type: 2, withFileAttrs: false))
+        XCTAssertTrue(dir.ok)
+        XCTAssertTrue(dir.entries[0].isDir)
+
+        // 符号链接跳过;skip 表里的名字跳过
+        XCTAssertTrue(parse(makeBuffer(name: "link", type: 5, withFileAttrs: false)).entries.isEmpty)
+        XCTAssertTrue(parse(makeBuffer(name: "x.bin", type: 1, withFileAttrs: false), skip: ["x.bin"]).entries.isEmpty)
+
+        // 一批两条记录:顺序、内容都对
+        var two = makeBuffer(name: "a.bin", type: 1, withFileAttrs: true, alloc: 7)
+        two += makeBuffer(name: "b.bin", type: 1, withFileAttrs: false)
+        let pair = parse(two, records: 2)
+        XCTAssertTrue(pair.ok)
+        XCTAssertEqual(pair.entries.map(\.name), ["a.bin", "b.bin"])
+        XCTAssertEqual(pair.entries[0].size, 7)
+
+        // 损坏:recLen 比下限还短
+        var corrupt = makeBuffer(name: "x.bin", type: 1, withFileAttrs: false)
+        corrupt[0] = 10; corrupt[1] = 0; corrupt[2] = 0; corrupt[3] = 0
+        let bad = parse(corrupt)
+        XCTAssertFalse(bad.ok, "recLen 小于 minRecLen 必须报损坏")
+        XCTAssertTrue(bad.entries.isEmpty)
+
+        // 损坏:recLen 大到越出缓冲区(会越界读),同样报损坏
+        var tooLong = makeBuffer(name: "x.bin", type: 1, withFileAttrs: false)
+        tooLong[0] = 0xFF; tooLong[1] = 0xFF; tooLong[2] = 0; tooLong[3] = 0
+        let bad2 = parse(tooLong)
+        XCTAssertFalse(bad2.ok)
+        XCTAssertTrue(bad2.entries.isEmpty)
+    }
 }
 
 

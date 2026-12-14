@@ -163,6 +163,7 @@ extension ViewModel {
     func refreshBigFiles() {
         guard viewMode == .big, let cur = current else {
             bigFiles = []
+            bigLoadingUsage = false
             return
         }
         let cutoff: Date? = bigMinAgeMonths > 0

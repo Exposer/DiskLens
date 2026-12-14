@@ -377,10 +377,17 @@ struct AppListView: View {
     }
 
     private func icon(_ app: InstalledApp) -> NSImage {
+        // 列表每次重绘都会为每一行要一次图标;NSWorkspace 没有自己的缓存,每次都去读磁盘上的
+        // 资源文件。按路径记住 28×28 的版本,重绘时直接复用
+        let key = app.url.path as NSString
+        if let cached = Self.iconCache.object(forKey: key) { return cached }
         let i = NSWorkspace.shared.icon(forFile: app.url.path)
         i.size = NSSize(width: 28, height: 28)
+        Self.iconCache.setObject(i, forKey: key)
         return i
     }
+
+    private static let iconCache = NSCache<NSString, NSImage>()
 
     private func row(_ app: InstalledApp, running: Bool) -> some View {
         let open = expanded == app.id

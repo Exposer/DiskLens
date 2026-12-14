@@ -33,15 +33,35 @@ extension ViewModel {
             switch kind {
             case .markdown:
                 try ReportBuilder.markdown(self, root: root).write(to: url, atomically: true, encoding: .utf8)
+                NSWorkspace.shared.activateFileViewerSelecting([url])
             case .csv:
-                // 带 BOM,Excel 才能正确显示中文
-                try ("\u{FEFF}" + ReportBuilder.csv(root: root)).write(to: url, atomically: true, encoding: .utf8)
+                // 带 BOM,Excel 才能正确显示中文。
+                // 清单要在后台拼:整盘扫描时十几万个文件,逐行转义、拼接再写盘会在主线程上卡住好几秒。
+                // 主线程只拍一份 DTO 快照,后台从快照重建树再拼——期间就算在另一头清理文件,
+                // 也不会和后台抢同一批节点
+                let snapshot = ScanStore.dto(root)
+                let rootURL = root.url
+                Task.detached(priority: .userInitiated) { [weak self] in
+                    let copy = ScanStore.node(from: snapshot, url: rootURL, parent: nil)
+                    do {
+                        try ("\u{FEFF}" + ReportBuilder.csv(root: copy)).write(to: url, atomically: true, encoding: .utf8)
+                    } catch {
+                        guard let self else { return }
+                        await self.setReportFailure(error.localizedDescription)
+                        return
+                    }
+                    await MainActor.run { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                }
             }
-            NSWorkspace.shared.activateFileViewerSelecting([url])
         } catch {
             errorMessage = error.localizedDescription
         }
     }
+}
+
+extension ViewModel {
+    /// 后台导出失败时回到主线程报错
+    fileprivate func setReportFailure(_ message: String) { errorMessage = message }
 }
 
 enum ReportBuilder {
