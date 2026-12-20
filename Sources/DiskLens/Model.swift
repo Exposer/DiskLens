@@ -814,6 +814,8 @@ final class ViewModel: ObservableObject {
     @Published var apps: [InstalledApp] = []     // “应用”页:已安装的应用和它们的残留
     @Published var appsLoading = false
     @Published var appChecked: Set<String> = []  // “应用”页里勾选的项目(路径)
+    /// 应用列表是否已经列出过。第一次列出才套用默认勾选;之后用户全部取消的空勾选要保留
+    var appsListedOnce = false
     /// 应用列表正在查找 / 统计时又来了重新查找的请求(比如刚卸载了一个应用):记下来,这一轮结束后再查一次。
     /// 以前这种请求直接被丢掉,列表会一直显示已经移走的应用
     var appsReloadQueued = false
@@ -1184,6 +1186,7 @@ final class ViewModel: ObservableObject {
         saveCacheTask = nil
         cacheGeneration += 1
         if let root { ScanStore.noteGeneration(cacheGeneration, for: root.url.path) }
+        ScanStore.invalidatePendingWrites(before: cacheGeneration)
         cacheInSync = false      // 内存里的结果和磁盘已经不一致,不能再把内存释放后指望从缓存载回
         ScanStore.clearAll()
         refreshCacheSize()

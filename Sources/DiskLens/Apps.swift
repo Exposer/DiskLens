@@ -261,8 +261,11 @@ extension ViewModel {
     func finishListingApps(_ listed: [InstalledApp]) -> Set<String> {
         let fresh = Self.defaultChecked(for: listed)
         let oldDefaults = Self.defaultChecked(for: apps)
-        if appChecked.isEmpty || appChecked == oldDefaults {
-            // 没人改过勾选(或第一次载入):直接用默认勾选
+        let firstLoad = !appsListedOnce
+        appsListedOnce = true
+        if firstLoad || (appChecked == oldDefaults && !appChecked.isEmpty) {
+            // 第一次载入,或没人改过勾选:直接用默认勾选。
+            // 用户把所有项都取消后勾选为空,重新列出时要保持为空。
             appChecked = fresh
         } else {
             // 重新列出(清理后 / 手动刷新)时保留用户的勾选决定:被明确勾上或取消过的项照旧,

@@ -270,8 +270,11 @@ enum HogScanner {
     static func size(of url: URL) -> Int64 {
         let keys: [URLResourceKey] = [.totalFileAllocatedSizeKey, .isRegularFileKey,
                                       .linkCountKey, .fileResourceIdentifierKey]
+        // 目录本身是符号链接时(Yarn、pnpm 缓存常见),枚举器不会进入链接目标,大小会是 0。
+        // 先解析到真实目录再统计。
+        let target = url.resolvingSymlinksInPath()
         guard let en = FileManager.default.enumerator(
-            at: url, includingPropertiesForKeys: keys, options: [], errorHandler: { _, _ in true }
+            at: target, includingPropertiesForKeys: keys, options: [], errorHandler: { _, _ in true }
         ) else { return 0 }
         var total: Int64 = 0
         var seenLinks = Set<NSObject>()   // 硬链接(如 pnpm store)只算一次

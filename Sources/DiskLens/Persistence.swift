@@ -28,15 +28,22 @@ struct ScanSnapshot: Codable {
 final class CacheWriteGate: @unchecked Sendable {
     private let lock = NSLock()
     private var generations: [String: Int] = [:]
+    /// 清除全部缓存时抬高的全局下限:其它目录尚未落盘的写入也必须作废
+    private var clearedBefore = 0
 
     func advance(path: String, generation: Int) {
         lock.lock(); defer { lock.unlock() }
         generations[path] = max(generations[path] ?? generation, generation)
     }
 
+    func invalidateAll(before generation: Int) {
+        lock.lock(); defer { lock.unlock() }
+        clearedBefore = max(clearedBefore, generation)
+    }
+
     func accepts(path: String, generation: Int) -> Bool {
         lock.lock(); defer { lock.unlock() }
-        return generation >= (generations[path] ?? generation)
+        return generation >= clearedBefore && generation >= (generations[path] ?? generation)
     }
 }
 
@@ -46,6 +53,11 @@ enum ScanStore {
 
     static func noteGeneration(_ generation: Int, for path: String) {
         writeGate.advance(path: path, generation: generation)
+    }
+
+    /// 清除缓存:作废所有路径上还没落盘、且序号早于这次清除的写入
+    static func invalidatePendingWrites(before generation: Int) {
+        writeGate.invalidateAll(before: generation)
     }
 
     static var directory: URL {

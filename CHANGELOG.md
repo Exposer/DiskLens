@@ -8,6 +8,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). `0.1.0`–`0.23.
 
 ## [Unreleased]
 
+### Fixed / 修复
+- Space-hog folders and app leftovers that are symbolic links to directories are measured through the link target, so they no longer show as 0 bytes and disappear from the list. / 占用大户目录和应用残留如果是指向目录的符号链接,现在会统计链接目标的大小,不再显示为 0 字节并从列表中消失。
+- Clearing the cache now invalidates pending cache writes for every scanned folder, so a background write for another folder cannot recreate cache files after they were cleared. / 清除缓存现在会作废所有已扫描目录尚未落盘的写入,其它目录的后台写入不会在清除之后重新生成缓存文件。
+- Unchecking every item on the Apps tab stays unchecked after the list reloads. / 「应用」页取消全部勾选后,列表重新加载时保持全部未勾选。
+- Moving an untracked duplicate to the Trash subtracts its allocated disk size from the scan totals, matching the sizes used by the scan tree. / 把扫描树中没有单独节点的重复文件移到废纸篓时,从扫描统计中扣除它实际占用的磁盘空间,与扫描树使用的大小一致。
+- The duplicate-search scope label shows the folder that was searched, even after navigating to another folder. / 重复文件查找的范围标签显示实际查找的文件夹,浏览到其它文件夹后也不会改变。
+
 ### Added / 新增
 - **Run cleanup commands inside DiskLens**: space hogs that have a recommended command (Homebrew, npm, Yarn, pnpm, pip, Conda, Go, uv, Docker, iOS Simulators) now have a **Run…** button. It asks for confirmation showing the exact command and warning, runs it with your own permissions (never as administrator), shows the live output, lets you stop it, and then re-measures to show how much space was freed. Docker runs `docker system prune -f` (still without `-a`). / **在 DiskLens 里直接运行清理命令**:有推荐命令的占用大户(Homebrew、npm、Yarn、pnpm、pip、Conda、Go、uv、Docker、iOS 模拟器)现在有「运行…」按钮。点击后先确认(显示完整命令和警告),用你自己的权限运行(不会用管理员权限),实时显示输出,可以随时停止,结束后重新统计并告诉你释放了多少空间。Docker 运行的是 `docker system prune -f`(仍然不带 `-a`)。
 - **Open folders from Finder**: drag a folder onto the DiskLens Dock icon, use *Open With*, or right-click a folder in Finder → Services → "Scan with DiskLens" to scan it right away. / **从 Finder 打开文件夹**:把文件夹拖到 DiskLens 的 Dock 图标上、用「打开方式」,或在 Finder 里右键文件夹 →「服务」→「用 DiskLens 扫描」,就能直接扫描它。

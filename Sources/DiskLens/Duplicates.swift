@@ -10,6 +10,9 @@ enum DupState { case idle, running, done }
 struct DupFile: Identifiable, Sendable {
     let url: URL
     let mod: Date?
+    /// 磁盘上实际占用的大小。分组仍按逻辑大小,移入废纸篓后从扫描结果里扣除时用这个值,
+    /// 与扫描树使用的分配大小一致(压缩文件的逻辑大小可能大得多)。
+    var allocatedSize: Int64? = nil
     var id: String { url.path }
 }
 
@@ -83,7 +86,7 @@ enum DupFinder {
     static func find(root: URL, minSize: Int64, job: DupJob) -> [DupGroup] {
         let fm = FileManager.default
         let keys: [URLResourceKey] = [.isRegularFileKey, .isSymbolicLinkKey, .isDirectoryKey,
-                                      .fileSizeKey, .contentModificationDateKey]
+                                      .fileSizeKey, .contentModificationDateKey, .totalFileAllocatedSizeKey]
         let normalizedRoot = root.standardizedFileURL
         let libraryURL = fm.homeDirectoryForCurrentUser.appendingPathComponent("Library").standardizedFileURL
         let libraryPath = libraryURL.path
@@ -127,7 +130,8 @@ enum DupFinder {
                     return
                 }
                 guard v.isRegularFile == true, let sz = v.fileSize, Int64(sz) >= minSize else { return }
-                bySize[Int64(sz), default: []].append(DupFile(url: u, mod: v.contentModificationDate))
+                let allocated = v.totalFileAllocatedSize.map { Int64($0) }
+                bySize[Int64(sz), default: []].append(DupFile(url: u, mod: v.contentModificationDate, allocatedSize: allocated))
                 seen += 1
                 if seen % 200 == 0 {
                     job.set(tr("正在列出文件… 已找到 \(seen) 个候选", "Listing files… \(seen) candidates"))
@@ -319,7 +323,7 @@ extension ViewModel {
     }
 
     func dupNode(_ f: DupFile, size: Int64) -> Node {
-        Node(url: f.url, name: f.url.lastPathComponent, isDir: false, size: size)
+        Node(url: f.url, name: f.url.lastPathComponent, isDir: false, size: f.allocatedSize ?? size)
     }
 
     /// 同一组里还没被收集的份数
@@ -374,6 +378,14 @@ extension ViewModel {
 struct DupListView: View {
     @ObservedObject var vm: ViewModel
 
+    /// 已有查找结果或正在查找时,显示这次查找的目录;浏览到别的文件夹不会改变结果显示的范围。
+    private var scopeName: String {
+        if vm.dupState != .idle, let scope = vm.dupScope {
+            return scope.lastPathComponent.isEmpty ? scope.path : scope.lastPathComponent
+        }
+        return vm.current?.displayName ?? "-"
+    }
+
     private var totalWasted: Int64 { vm.dupGroups.reduce(0) { $0 + $1.wasted } }
 
     var body: some View {
@@ -408,7 +420,7 @@ struct DupListView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Image(systemName: "folder").foregroundStyle(.secondary)
-                Text(tr("查找范围:\(vm.current?.displayName ?? "-")", "Scope: \(vm.current?.displayName ?? "-")"))
+                Text(tr("查找范围:\(scopeName)", "Scope: \(scopeName)"))
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
